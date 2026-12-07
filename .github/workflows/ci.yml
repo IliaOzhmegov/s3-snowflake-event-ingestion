@@ -1,0 +1,68 @@
+name: CI
+
+# Same Taskfile targets as local development (see Taskfile.yml).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Lint, types, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: task sync
+      - run: task check
+
+  dockerfiles:
+    name: Dockerfile lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          recursive: true
+
+  generator-image:
+    name: Build generator image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: generator/Dockerfile
+          push: false
+          load: true
+          tags: grover-event-generator:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test (local output, no AWS)
+        run: |
+          mkdir -m 777 out
+          docker run --rm -v "$PWD/out:/out" -e OUTPUT_DIR=/out -e SEED=1 grover-event-generator:ci
+          test "$(find out -type f | wc -l)" -gt 30
+
+  terraform:
+    name: Terraform fmt/validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: hashicorp/setup-terraform@v3
+      - run: task tf:fmt CHECK=1
+      - run: task tf:validate

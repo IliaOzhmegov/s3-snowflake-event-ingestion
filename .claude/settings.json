@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(uv *)",
+      "Bash(ruff *)",
+      "Bash(sqlfluff *)",
+      "Bash(pytest *)",
+      "Bash(task lint*)",
+      "Bash(task fmt)",
+      "Bash(task test*)",
+      "Bash(task typecheck)",
+      "Bash(task check)",
+      "Bash(task tf:*)",
+      "Bash(task --list)",
+      "Bash(task gen:build*)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(docker compose ps *)",
+      "Bash(docker compose logs *)",
+      "Bash(docker compose config *)",
+      "Bash(docker build *)",
+      "Bash(terraform fmt *)",
+      "Bash(terraform validate *)",
+      "Bash(terraform plan *)",
+      "Bash(aws s3 ls *)"
+    ],
+    "ask": [
+      "Bash(docker push *)",
+      "Bash(task gen:push*)",
+      "Bash(terraform apply *)",
+      "Bash(terraform destroy *)",
+      "Bash(aws s3 rm *)",
+      "Bash(git push *)",
+      "Bash(task sf:apply*)",
+      "Bash(terraform apply*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./**/.env)",
+      "Read(./**/*.tfstate)",
+      "Read(./**/*.tfvars)",
+      "Read(./.secrets/**)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/ruff-on-edit.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

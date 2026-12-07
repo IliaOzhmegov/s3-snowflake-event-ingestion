@@ -1,0 +1,16 @@
+**/__pycache__
+**/*.pyc
+.venv
+.git
+.github
+.env
+.env.*
+!.env.example
+.pytest_cache
+.ruff_cache
+.mypy_cache
+logs
+infra/terraform/**/.terraform
+*.tfstate*
+*.pdf
+docs

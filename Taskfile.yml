@@ -1,0 +1,163 @@
+# https://taskfile.dev — install: `brew install go-task` (or see taskfile.dev/installation)
+# Same commands I run locally I'd run in CI (.github/workflows/ci.yml).
+version: "3"
+
+dotenv: [".env"]
+
+vars:
+  # Snowflake drivers/provider read SNOWFLAKE_* env vars implicitly (e.g. SNOWFLAKE_WAREHOUSE); strip them so
+  # Terraform only uses what providers.tf sets explicitly.
+  TF_CLEAN_ENV: env -u SNOWFLAKE_USER -u SNOWFLAKE_ROLE -u SNOWFLAKE_WAREHOUSE -u SNOWFLAKE_DATABASE -u SNOWFLAKE_SCHEMA -u SNOWFLAKE_PASSWORD -u SNOWFLAKE_PRIVATE_KEY_PATH -u SNOWFLAKE_AUTHENTICATOR
+  GENERATOR_IMAGE: '{{if env "DOCKERHUB_USER"}}{{env "DOCKERHUB_USER"}}/{{end}}grover-event-generator'
+  TAG: '{{.TAG | default "latest"}}'
+  TF_DIR: infra/terraform
+
+tasks:
+  default:
+    cmds: [task --list]
+    silent: true
+
+  setup:
+    desc: Install all Python deps + git hooks
+    cmds:
+      - uv sync --all-packages
+      - uv run pre-commit install
+
+  sync:
+    desc: Install deps exactly from uv.lock (CI)
+    cmds: [uv sync --all-packages --frozen]
+
+  lint:
+    desc: ruff + sqlfluff
+    cmds:
+      - uv run ruff check .
+      - uv run ruff format --check .
+      - uv run sqlfluff lint pipeline/sql
+
+  fmt:
+    desc: Auto-fix Python + SQL formatting
+    cmds:
+      - uv run ruff check --fix .
+      - uv run ruff format .
+      - uv run sqlfluff fix pipeline/sql
+
+  typecheck:
+    desc: mypy on src/
+    cmds: [uv run mypy]
+
+  test:
+    desc: Unit tests (hermetic, no cloud access)
+    cmds: ['uv run pytest --cov=event_generator --cov=ingestion {{.CLI_ARGS}}']
+
+  test:integration:
+    desc: Tests against real S3/Snowflake (needs .env)
+    cmds: ['uv run pytest -m integration {{.CLI_ARGS}}']
+
+  check:
+    desc: Everything CI runs
+    cmds:
+      - task: lint
+      - task: typecheck
+      - task: test
+
+  lint:docker:
+    desc: hadolint all Dockerfiles
+    cmds:
+      - find . -name Dockerfile -not -path "./.venv/*" -exec hadolint {} +
+
+  gen:build:
+    desc: Build the generator image
+    cmds: ['docker build -t {{.GENERATOR_IMAGE}}:{{.TAG}} -f generator/Dockerfile .']
+
+  gen:local:
+    desc: Run the generator locally into ./out (no AWS needed)
+    cmds: ['uv run event-generator --output-dir out {{.CLI_ARGS}}']
+
+  gen:run:
+    desc: Run the generator image against S3 (uses .env)
+    cmds: ['docker run --rm --env-file .env {{.GENERATOR_IMAGE}}:{{.TAG}} {{.CLI_ARGS}}']
+
+  gen:push:
+    desc: Build multi-arch (amd64+arm64) image and push to Docker Hub (needs DOCKERHUB_USER + docker login)
+    preconditions:
+      - sh: '[ -n "$DOCKERHUB_USER" ]'
+        msg: set DOCKERHUB_USER (in .env or the environment)
+    cmds:
+      - >-
+        docker buildx build --platform linux/amd64,linux/arm64
+        -f generator/Dockerfile -t {{.GENERATOR_IMAGE}}:{{.TAG}} --push .
+
+  up:
+    desc: Start the Airflow stack
+    cmds: [docker compose up -d --build]
+
+  down:
+    desc: Stop the Airflow stack
+    cmds: [docker compose down]
+
+  logs:
+    desc: Tail Airflow logs
+    cmds: [docker compose logs -f]
+
+  sf:keygen:
+    desc: Generate RSA key pairs for the Terraform and Airflow service users into .secrets/ (git-ignored)
+    status:
+      - test -f .secrets/airflow_svc_rsa_key.p8
+      - test -f .secrets/terraform_svc_rsa_key.p8
+    cmds:
+      - mkdir -p .secrets && chmod 700 .secrets
+      - for: [airflow_svc, terraform_svc]
+        cmd: >-
+          test -f .secrets/{{.ITEM}}_rsa_key.p8 || (
+          openssl genrsa 2048 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -inform PEM -out .secrets/{{.ITEM}}_rsa_key.p8 &&
+          openssl rsa -in .secrets/{{.ITEM}}_rsa_key.p8 -pubout -out .secrets/{{.ITEM}}_rsa_key.pub 2>/dev/null &&
+          chmod 600 .secrets/{{.ITEM}}_rsa_key.p8 )
+
+  sf:bootstrap-sql:
+    desc: Print the one-time SQL (run as ACCOUNTADMIN in a Snowsight worksheet) creating TERRAFORM_SVC
+    deps: [sf:keygen]
+    silent: true
+    cmds:
+      - |
+        KEY=$(grep -v -- '-----' .secrets/terraform_svc_rsa_key.pub | tr -d '\n')
+        sed "s|<PUBLIC_KEY>|$KEY|" infra/terraform/snowflake/bootstrap.sql
+
+  sf:plan:
+    desc: terraform plan for Snowflake (ENV=prod by default; key pair as TERRAFORM_SVC)
+    dir: '{{.TF_DIR}}/snowflake'
+    deps: [sf:keygen]
+    vars:
+      ENV: '{{.ENV | default "prod"}}'
+    env:
+      TF_VAR_organization_name: '{{.SNOWFLAKE_ORGANIZATION_NAME}}'
+      TF_VAR_account_name: '{{.SNOWFLAKE_ACCOUNT_NAME}}'
+      TF_VAR_developer_users: '["{{.SNOWFLAKE_ADMIN_USER}}"]'
+    preconditions:
+      - sh: '[ -n "$SNOWFLAKE_ORGANIZATION_NAME" ] && [ -n "$SNOWFLAKE_ACCOUNT_NAME" ] && [ -n "$SNOWFLAKE_ADMIN_USER" ]'
+        msg: set SNOWFLAKE_ORGANIZATION_NAME, SNOWFLAKE_ACCOUNT_NAME, SNOWFLAKE_ADMIN_USER (your login, gets the developer role) in .env
+    cmds:
+      - terraform init -input=false
+      - '{{.TF_CLEAN_ENV}} terraform plan -var-file=envs/{{.ENV}}.tfvars -out=tfplan {{.CLI_ARGS}}'
+
+  sf:apply:
+    desc: Apply the saved Snowflake plan from sf:plan
+    dir: '{{.TF_DIR}}/snowflake'
+    cmds: ['{{.TF_CLEAN_ENV}} terraform apply tfplan']
+
+  sf:clone:
+    desc: Create/refresh a zero-copy dev clone, e.g. `task sf:clone PREFIX=DEV_IO` -> DEV_IO_GROVER_RAW
+    vars:
+      PREFIX: '{{.PREFIX | default "DEV_IO"}}'
+      SOURCE: '{{.SOURCE | default "GROVER_RAW"}}'
+    cmds:
+      - uv run python infra/scripts/clone_database.py --source {{.SOURCE}} --prefix {{.PREFIX}}
+
+  tf:fmt:
+    desc: terraform fmt (check with CHECK=1)
+    cmds: ['terraform fmt -recursive {{if .CHECK}}-check{{end}} {{.TF_DIR}}']
+
+  tf:validate:
+    desc: terraform validate every module
+    cmds:
+      - for: [aws, snowflake]
+        cmd: '[ -z "$(ls {{.TF_DIR}}/{{.ITEM}}/*.tf 2>/dev/null)" ] || (cd {{.TF_DIR}}/{{.ITEM}} && terraform init -backend=false -input=false && terraform validate)'

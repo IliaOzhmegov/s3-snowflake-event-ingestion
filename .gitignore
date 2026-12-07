@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Secrets / local env
+.secrets/
+.env
+.env.*
+!.env.example
+
+# Generator local output
+out/
+
+# Airflow local runtime
+logs/
+airflow-data/
+standalone_admin_password.txt
+
+# Terraform
+tfplan
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+!infra/terraform/*/envs/*.tfvars
+crash.log
+.terraform.lock.hcl.bak
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Claude Code personal settings
+.claude/settings.local.json
+
+# Third-party briefs and PDFs (not redistributed in the public repo)
+*.pdf

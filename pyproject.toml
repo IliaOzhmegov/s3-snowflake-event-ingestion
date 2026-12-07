@@ -1,0 +1,61 @@
+[project]
+name = "s3-snowflake-event-ingestion"
+version = "0.1.0"
+description = "Incremental S3 -> Snowflake event ingestion orchestrated by Airflow"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+
+[tool.uv]
+package = false
+# Keep libraries shared with the Airflow runtime on the versions from Airflow's
+# constraints-3.3.1/constraints-3.12.txt so local tests match the MWAA/docker image.
+constraint-dependencies = [
+    "boto3==1.43.56",
+    "botocore==1.43.56",
+    "snowflake-connector-python==4.7.2",
+]
+
+[tool.uv.workspace]
+members = ["generator", "pipeline"]
+
+[tool.uv.sources]
+event-generator = { workspace = true }
+ingestion = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "event-generator",
+    "ingestion",
+    "ruff>=0.8",
+    "sqlfluff>=3.2",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "moto[s3]>=5.0",
+    "mypy>=1.13",
+    "pre-commit>=4.0",
+]
+
+# ---------- ruff ----------
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["infra"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "N", "C4", "PT", "RUF", "AIR"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["event_generator", "ingestion"]
+
+# ---------- pytest ----------
+[tool.pytest.ini_options]
+testpaths = ["generator/tests", "pipeline/tests"]
+addopts = "-ra --strict-markers --import-mode=importlib -m 'not integration'"
+markers = ["integration: needs real AWS/Snowflake credentials (deselected by default)"]
+
+# ---------- mypy ----------
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+files = ["generator/src", "pipeline/src"]
