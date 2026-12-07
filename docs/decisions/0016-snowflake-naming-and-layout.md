@@ -21,8 +21,8 @@ captured, loads observable and safe to rerun (0007).
 <PREFIX>_GROVER_RAW                      database: raw layer only
   ├── OPERATIONAL_EVENTS                 schema: the feed described in the brief
   │     ├── LIFECYCLE_EVENTS_COPY        raw table, loaded by Airflow COPY INTO
-  │     ├── LIFECYCLE_EVENTS_PIPE        raw table, loaded by Snowpipe
-  │     ├── LIFECYCLE_EVENTS_LOAD_ERRORS rejected lines with file + error
+  │     ├── LIFECYCLE_EVENTS_PIPE        raw table for Snowpipe (designed, not built yet)
+  │     ├── LIFECYCLE_EVENTS_LOAD_ERRORS view: malformed lines with file + line no.
   │     └── stage, file format, pipe     load objects next to the tables they feed
   └── STRIPE / DHL / SAP / SALESFORCE …  other sources, same pattern (see 0017)
 ```

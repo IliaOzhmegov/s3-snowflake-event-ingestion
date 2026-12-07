@@ -8,8 +8,8 @@ orchestrated by Airflow. The repository is public: never commit secrets, account
   per day for the last N days to `s3://$S3_BUCKET/$S3_PREFIX/dt=YYYY-MM-DD/<random name>`. Shipped as a
   public Docker Hub image (`generator/Dockerfile`).
 - `pipeline/` — uv workspace member `ingestion`. `dags/` (Airflow DAGs), `sql/` (all SQL, jinja-templated),
-  `src/ingestion/` (helpers). Two load paths: `events_copy_into` (Airflow-driven COPY INTO) and
-  `events_snowpipe` (Snowpipe auto-ingest; Airflow monitors + transforms).
+  `src/ingestion/` (helpers). Load paths: `events_copy_into` (Airflow-driven COPY INTO, implemented) and
+  Snowpipe auto-ingest (designed in ADR 0004/0005, not implemented yet).
 - `docker-compose.yaml` (root) — local Airflow 3 stack.
 - `infra/terraform/` — three stacks applied in order: `aws` (landing bucket), `snowflake` (database, schema, warehouse,
   roles, users), `s3_integration` (IAM role + storage integration; reads both via remote state). Schema objects
@@ -20,7 +20,7 @@ orchestrated by Airflow. The repository is public: never commit secrets, account
 Task runner is [Taskfile](https://taskfile.dev) (`Taskfile.yml`); CI calls the same tasks. `task --list` shows all.
 - `task setup` — `uv sync --all-packages` + pre-commit hooks (Python 3.12, lockfile `uv.lock`)
 - `task lint` / `task fmt` / `task typecheck` / `task test` / `task check` (= CI)
-- `task test -- generator/tests` — pass pytest args after `--`; `task test:integration` for real-cloud tests
+- `task test -- generator/tests` — pass pytest args after `--`
 - `task up` / `task down` (Airflow at :8080, airflow/airflow), `task dag:test -- <logical date>`
 - `task gen:build`, `task tf:fmt`, `task tf:validate`, `task lint:docker`, `task sf:*` / `task aws:*` / `task link:*` (infra)
 

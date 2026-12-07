@@ -21,5 +21,5 @@ NDJSON, uncompressed, mixed event types per file (e.g. `order_placed`, `payment_
 
 ## Consequences
 - Schema-on-read: raw layer stores `VARIANT`; typing happens downstream in dbt (0006, 0016).
-- Per-line error isolation enables `ON_ERROR = CONTINUE` + rejected-record reporting.
+- Per-line error isolation: a broken line never affects its neighbours; it is kept raw and flagged (0021).
 - Uncompressed keeps the 2–16 KB size requirement literal and observable; at scale we'd gzip.

@@ -50,10 +50,6 @@ tasks:
     desc: Unit tests (hermetic, no cloud access)
     cmds: ['uv run pytest --cov=event_generator --cov=ingestion {{.CLI_ARGS}}']
 
-  test:integration:
-    desc: Tests against real S3/Snowflake (needs .env)
-    cmds: ['uv run pytest -m integration {{.CLI_ARGS}}']
-
   check:
     desc: Everything CI runs
     cmds:

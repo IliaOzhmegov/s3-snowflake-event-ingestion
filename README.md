@@ -10,7 +10,7 @@ small operational event files from AWS S3 into Snowflake, orchestrated by Apache
 | Component | Path | What it is |
 |---|---|---|
 | Mock data generator | [`generator/`](generator/) | Python CLI + public Docker image writing tens of 2–16 KB NDJSON event files per day (last 3 days) to S3 |
-| Ingestion pipeline | [`pipeline/`](pipeline/) | Airflow DAGs: `events_copy_into` (COPY INTO) and `events_snowpipe` (Snowpipe), SQL, helpers |
+| Ingestion pipeline | [`pipeline/`](pipeline/) | Airflow DAG `events_copy_into` (COPY INTO), SQL, helpers. Snowpipe path: designed, not implemented yet |
 | Airflow stack | [`docker-compose.yaml`](docker-compose.yaml) | Local Airflow 3 (LocalExecutor + Postgres) |
 | Infrastructure | [`infra/terraform/`](infra/terraform/) | `aws` (S3 bucket), `snowflake` (database, roles, users), `s3_integration` (IAM role + storage integration) |
 | Decisions | [`docs/decisions/`](docs/decisions/) | ADRs explaining *why* for every choice |
@@ -61,7 +61,7 @@ more config entry. Details: [ADR 0017](docs/decisions/0017-real-world-source-top
 | [0001](docs/decisions/0001-uv-workspace-monorepo.md) | uv workspace monorepo | isolated deps per image, one lockfile & toolchain |
 | [0002](docs/decisions/0002-file-format-ndjson.md) | NDJSON source files | self-describing, per-line error isolation, native VARIANT load |
 | [0003](docs/decisions/0003-s3-layout-and-naming.md) | `dt=YYYY-MM-DD/<random>` layout | day-scoped loads without full scans; names never parsed |
-| [0004](docs/decisions/0004-two-load-paths.md) | COPY INTO **and** Snowpipe | deterministic/backfillable demo + event-driven production path |
+| [0004](docs/decisions/0004-two-load-paths.md) | COPY INTO (built) **and** Snowpipe (designed) | deterministic/backfillable path + event-driven production path |
 | [0005](docs/decisions/0005-raw-per-path-shared-core.md) | raw table per load path | independent load metadata → no double loads |
 | [0006](docs/decisions/0006-raw-layer-variant-with-lineage.md) | VARIANT + lineage columns | schema-drift tolerant, traceable, replayable |
 | [0007](docs/decisions/0007-incremental-idempotent-loading.md) | incremental + idempotent, edge cases | safe reruns/backfills, late files, bad records |
@@ -86,7 +86,6 @@ more config entry. Details: [ADR 0017](docs/decisions/0017-real-world-source-top
 task setup              # uv sync --all-packages + pre-commit install
 task check              # ruff, sqlfluff, mypy, pytest (exactly what CI runs)
 task test -- -k naming  # pass pytest args after --
-task test:integration   # real S3/Snowflake, needs .env
 task --list             # everything else (gen:build, up, tf:validate, ...)
 ```
 
@@ -94,6 +93,7 @@ task --list             # everything else (gen:build, up, tf:validate, ...)
 
 ```
 generator/   event generator package, Dockerfile, tests
+pipeline/    dags/, sql/{ddl,load,checks}, src/ingestion/, tests/   (runs in the stock Airflow image)
 pipeline/    dags/, sql/{ddl,load,transform,checks}, src/ingestion/, tests/
 infra/       terraform/{aws,snowflake}
 docs/        architecture.md, decisions/

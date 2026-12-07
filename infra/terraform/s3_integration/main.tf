@@ -74,7 +74,7 @@ resource "aws_iam_role" "snowflake" {
   max_session_duration = 3600
 }
 
-# Read-only on the event prefix: COPY INTO / Snowpipe never write or delete in S3.
+# Read-only on the event prefix: COPY INTO (and Snowpipe) never write or delete in S3.
 data "aws_iam_policy_document" "read_events" {
   statement {
     sid       = "ReadEventObjects"

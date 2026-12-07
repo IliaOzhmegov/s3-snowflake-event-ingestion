@@ -1,6 +1,6 @@
 # 0004 — Two load paths: Airflow COPY INTO and Snowpipe
 
-- **Status:** Accepted
+- **Status:** Accepted — path 1 (`events_copy_into`) **implemented and verified**; path 2 (Snowpipe) **designed, not implemented yet**
 - **Date:** 2026-12-07
 
 ## Context
@@ -15,7 +15,7 @@ that reviewers can also run end-to-end with minimal setup.
 3. **Python (boto3 + connector) row inserts** — rejected: slow, reinvents load metadata.
 
 ## Decision
-Ship both: `events_copy_into` (default, demo path) and `events_snowpipe` (production path). Both land in the
+Design both, build `events_copy_into` first (default, demo path), then Snowpipe (production path). Both land in the
 raw layer (0005, 0016) and share the same load checks; modelling happens downstream in dbt.
 
 ## Consequences

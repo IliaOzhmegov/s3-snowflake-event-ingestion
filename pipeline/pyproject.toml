@@ -1,7 +1,7 @@
 [project]
 name = "ingestion"
 version = "0.1.0"
-description = "Airflow DAGs + helpers: incremental S3 -> Snowflake ingestion (COPY INTO and Snowpipe)"
+description = "Airflow DAG + helpers: incremental S3 -> Snowflake ingestion with COPY INTO"
 requires-python = ">=3.12,<3.13"
 # Pinned to the Airflow 3.3.1 / Python 3.12 constraints file — the newest runtime Amazon MWAA offers.
 # See docs/decisions/0011-runtime-versions-match-mwaa.md. Bump all together, never one by one.

@@ -26,7 +26,7 @@ then built from the integration's generated IAM user ARN.
 Block all public access; ACLs disabled (`BucketOwnerEnforced`); SSE-S3 encryption with bucket keys; versioning
 (protects against accidental overwrite/delete) with noncurrent versions expiring after 30 days; TLS-only bucket
 policy; incomplete multipart uploads aborted after 7 days. Name `<env>-grover-operational-events-<account id>`,
-e.g. `prod-grover-operational-events-554904372026` — environment first, like the Snowflake prefix, so names
+e.g. `prod-grover-operational-events-<account-id>` — environment first, like the Snowflake prefix, so names
 sort and filter by environment: the environment is explicit wherever the name shows up (logs,
 Snowflake stage URLs, IAM policies, support tickets) even though each environment has its own account, and the
 account id makes it globally unique without a random suffix. (Snowflake objects drop the prefix in production;

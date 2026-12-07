@@ -1,6 +1,6 @@
 # AWS — S3 landing bucket
 
-Creates `<env>-grover-operational-events-<account id>` (e.g. `prod-grover-operational-events-554904372026`) in `eu-central-1`: private, encrypted, versioned, TLS-only
+Creates `<env>-grover-operational-events-<account id>` (e.g. `prod-grover-operational-events-<account-id>`) in `eu-central-1`: private, encrypted, versioned, TLS-only
 (ADR 0020). The IAM role Snowflake uses lives in `../s3_integration`.
 
 ## One-time: stop using root, set up SSO (IAM Identity Center)

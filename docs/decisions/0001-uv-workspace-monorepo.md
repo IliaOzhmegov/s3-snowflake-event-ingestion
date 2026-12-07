@@ -17,7 +17,8 @@ and its providers (a very large dependency tree).
 
 ## Decision
 Option 3. Root `pyproject.toml` declares the workspace (`generator`, `pipeline`) and holds shared dev tooling
-(ruff, sqlfluff, pytest, mypy, pre-commit). Each member has its own `pyproject.toml` and Dockerfile.
+(ruff, sqlfluff, pytest, mypy, pre-commit). Each member has its own `pyproject.toml`; the generator
+has its own Dockerfile, the pipeline runs unmodified in the official Airflow image (0009).
 
 ## Consequences
 - Generator image installs only `event-generator` (`uv sync --package event-generator`).

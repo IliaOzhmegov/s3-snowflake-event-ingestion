@@ -9,7 +9,7 @@ be loaded twice.
 
 ## Decision
 - `OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_COPY` ← `COPY INTO` path.
-- `OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_PIPE` ← Snowpipe path.
+- `OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_PIPE` ← Snowpipe path (designed, not implemented yet).
 - Downstream (dbt) reads whichever path is active for an environment and deduplicates on `event_id` (0016).
 
 ## Consequences
