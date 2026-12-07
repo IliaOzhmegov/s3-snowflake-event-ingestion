@@ -5,9 +5,23 @@ max_line_length = 100
 # Airflow-templated SQL: {{ ds }}, {{ params.x }} etc.
 large_file_skip_byte_limit = 0
 
+# Placeholder values for template variables, used ONLY for linting (rendered by ingestion.sql at runtime).
 [sqlfluff:templater:jinja:context]
-ds = 2026-12-01
-ds_nodash = 20261201
+landing_date = 2026-12-01
+run_id = scheduled__2026-12-02T01:00:00+00:00
+stage_url = s3://prod-grover-operational-events-000000000000/events/
+storage_integration = GROVER_RAW_S3_INTEGRATION
+pipeline = events_copy_into
+status = PASSED
+messages = ok
+files_listed = 10
+files_loaded_this_run = 10
+files_in_table = 10
+files_out_of_size_bounds = 0
+rows_total = 100
+rows_malformed = 1
+duplicate_events = 2
+late_events = 3
 
 [sqlfluff:indentation]
 tab_space_size = 4

@@ -89,8 +89,12 @@ tasks:
         -f generator/Dockerfile -t {{.GENERATOR_IMAGE}}:{{.TAG}} --push .
 
   up:
-    desc: Start the Airflow stack
-    cmds: [docker compose up -d --build]
+    desc: Start the Airflow stack (http://localhost:8080, airflow/airflow)
+    cmds: [docker compose up -d]
+
+  dag:test:
+    desc: 'Run events_copy_into once in-process, e.g. `task dag:test -- 2026-12-05` (processes the previous day)'
+    cmds: ['docker compose exec airflow-scheduler airflow dags test events_copy_into {{.CLI_ARGS}}']
 
   down:
     desc: Stop the Airflow stack

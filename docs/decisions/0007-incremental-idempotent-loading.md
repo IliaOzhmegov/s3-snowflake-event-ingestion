@@ -15,14 +15,14 @@ reruns are unsafe, no visibility into bad records.
 ## Edge cases handled
 | Case | Handling |
 |---|---|
-| No files for the day / prefix missing | S3 sensor with `soft_fail` / short-circuit → run skipped, not failed |
-| Malformed JSON lines | `ON_ERROR = CONTINUE`; rejects captured via `VALIDATE()` into an errors table; fail if reject rate > threshold |
+| No files for the day / prefix missing | `LIST` on the day's prefix returns nothing → run skipped, not failed |
+| Malformed JSON lines | every line stored raw, `TRY_PARSE_JSON` → `PAYLOAD` NULL; view `LIFECYCLE_EVENTS_LOAD_ERRORS`; fail if rate > threshold (0021) |
 | Duplicate files | Snowflake load metadata — a file is loaded once per table |
 | Duplicate events (at-least-once producers) | kept in raw (it's what the source sent), counted by a check; dbt staging dedups on `event_id` |
 | Late-arriving events | land in the current `dt` prefix (0003) — loaded normally; counted by a DQ check (`event_ts` date ≠ `dt`) |
 | Files uploaded into an *old* prefix | rerun/clear that day's task — idempotent, picks up only new files |
 | Reruns / backfills | logical-date templating; everything idempotent |
 | Schema drift | VARIANT raw — new/changed fields never break the load; typing happens in dbt |
-| Files outside 2–16 KB | size check task flags anomalies (warn) |
+| Files outside 2–16 KB | check flags them (warning) |
 | Load metadata > 64 days | `FORCE` never used; dbt dedup on `event_id` remains the final guard |
 | Timezones | UTC everywhere |

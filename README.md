@@ -31,14 +31,19 @@ Architecture diagram: [`docs/architecture.md`](docs/architecture.md). Event cont
 **Why Python 3.12 + Airflow 3.3.1 (not newer):** it's an Amazon MWAA restriction — 3.3.1 on Python 3.12 is the
 newest runtime MWAA offers, and it has no Python 3.13/3.14 runtime. We develop on exactly what production runs. Why: [ADR 0011](docs/decisions/0011-runtime-versions-match-mwaa.md).
 
-## Quickstart *(TBD)*
+## Quickstart
 
-1. `cp .env.example .env` and fill in AWS + Snowflake values.
-2. Provision infra: `terraform -chdir=infra/terraform/aws apply` then `.../snowflake apply` *(or manual SQL)*.
+1. `cp .env.example .env` and fill in the Snowflake account, `S3_BUCKET` and AWS credentials/profile.
+2. Infrastructure (bucket, Snowflake database/roles/users, S3 ↔ Snowflake integration):
+   `task sf:bootstrap-sql` (run once in Snowsight) → `task sf:plan && task sf:apply` →
+   `task aws:plan && task aws:apply` → `task link:plan && task link:apply`. Details in each `infra/terraform/*/README.md`.
+   *(A SQL-only setup for reviewers without Terraform is being added.)*
 3. Generate source data: `docker run --rm --env-file .env <dockerhub-user>/grover-event-generator:latest`
-   (options and other credential styles: [generator/README.md](generator/README.md))
-4. Start Airflow: `docker compose up -d` → http://localhost:8080
-5. Trigger `events_copy_into` (or watch `events_snowpipe`) and verify with the queries in *Verification*.
+   (options and other credential styles: [generator/README.md](generator/README.md)).
+4. Start Airflow: `task up` (= `docker compose up -d`) → http://localhost:8080, login `airflow` / `airflow`.
+5. Unpause **`events_copy_into`**: catch-up runs one landing day per run from `INGESTION_START_DATE`; days without
+   files are *skipped*, days with files are loaded and checked. Or run one day directly:
+   `task dag:test -- 2026-12-05` (processes `dt=2026-12-04`, see ADR 0021 for the date semantics).
 
 ## Assumption vs reality
 
@@ -73,6 +78,7 @@ more config entry. Details: [ADR 0017](docs/decisions/0017-real-world-source-top
 | [0018](docs/decisions/0018-dev-databases-zero-copy-clones.md) | `GROVER_RAW` via Terraform, dev DB `DEV_IO_GROVER_RAW` as zero-copy clone | realistic dev data in seconds, no storage cost, no drift |
 | [0019](docs/decisions/0019-snowflake-automation-auth.md) | key-pair service users for Terraform and Airflow | non-interactive, MFA-safe; browser SSO needs a SAML IdP |
 | [0020](docs/decisions/0020-aws-landing-and-snowflake-link.md) | hardened landing bucket, read-only IAM role + storage integration in a separate stack | least privilege, no AWS keys in Airflow, one-apply trust setup |
+| [0021](docs/decisions/0021-copy-into-pipeline-design.md) | raw lines + `TRY_PARSE_JSON`, one landing day per run, audited checks | nothing dropped, idempotent reruns, observable in Snowflake |
 
 ## Development
 
@@ -93,7 +99,26 @@ infra/       terraform/{aws,snowflake}
 docs/        architecture.md, decisions/
 ```
 
-## Verification *(TBD)*
+## Verification
+
+In Snowsight (role `GROVER_RAW_READER` or `SYSADMIN`, database `GROVER_RAW`, schema `OPERATIONAL_EVENTS`):
+
+```sql
+-- One audit row per DAG run: what was listed, loaded and found, and the verdict
+SELECT LANDING_DATE, FILES_LISTED, FILES_LOADED_THIS_RUN, FILES_IN_TABLE, ROWS_TOTAL,
+       ROWS_MALFORMED, DUPLICATE_EVENTS, LATE_EVENTS, STATUS, MESSAGES
+FROM LOAD_AUDIT ORDER BY CHECKED_AT DESC;
+
+-- Raw events per landing day and type (NULL type = malformed line, kept on purpose)
+SELECT _LANDING_DATE, PAYLOAD:event_type::STRING AS EVENT_TYPE, COUNT(*)
+FROM LIFECYCLE_EVENTS_COPY GROUP BY 1, 2 ORDER BY 1, 2;
+
+-- Malformed lines with their source file and line number
+SELECT * FROM LIFECYCLE_EVENTS_LOAD_ERRORS LIMIT 20;
+```
+
+**Idempotency:** rerun any day (clear the task or `task dag:test -- <date>`): the audit shows
+`FILES_LOADED_THIS_RUN = 0` and the raw row count does not change.
 
 ## Environments & release flow
 

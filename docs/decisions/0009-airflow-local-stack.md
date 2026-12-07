@@ -4,11 +4,11 @@
 - **Date:** 2026-12-07
 
 ## Decision
-- Official `apache/airflow:3.3.1-python3.12` image (MWAA parity, see 0011) extended with providers installed
-  against the official constraints file.
+- Official `apache/airflow:3.3.1-python3.12` image (MWAA parity, see 0011), **not extended**: it already ships the
+  exact provider versions pinned in `pipeline/pyproject.toml` (amazon 9.34.0, snowflake 6.16.0, common-sql 2.1.0).
+  DAGs, SQL and the `ingestion` package are mounted from `pipeline/` (`PYTHONPATH=/opt/airflow/pipeline/src`).
 - `LocalExecutor` + Postgres metadata DB (no Celery/Redis) — smallest stack that is still multi-process.
 - Connections injected as `AIRFLOW_CONN_*` env vars from `.env` — zero UI clicking.
-- DAGs, SQL and helpers mounted from the repo.
 
 ## Why
 "Zero friction" for reviewers: `cp .env.example .env && docker compose up`.

@@ -1,0 +1,129 @@
+# Local Airflow 3.3.1 stack (same runtime as Amazon MWAA, ADR 0011) for the ingestion DAGs.
+#   cp .env.example .env   # fill in Snowflake + S3 values
+#   docker compose up -d   # UI: http://localhost:8080  (airflow / airflow)
+#
+# Based on the official apache/airflow docker-compose, trimmed to LocalExecutor + Postgres (ADR 0009).
+# The 3.3.1 image already ships the exact provider versions we pin (amazon 9.34.0, snowflake 6.16.0,
+# common-sql 2.1.0), so no custom image is built: DAGs, SQL and the `ingestion` package are mounted.
+# Only explicitly listed variables from .env reach the containers (no env_file: secrets stay scoped).
+
+x-airflow-common: &airflow-common
+  image: apache/airflow:3.3.1-python3.12
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${FERNET_KEY:-}
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/pipeline/dags
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-local-dev-only-jwt-secret}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    PYTHONPATH: /opt/airflow/pipeline/src
+    # ---- pipeline settings (ingestion.config.Settings) ----
+    INGESTION_STAGE_URL: s3://${S3_BUCKET:?set S3_BUCKET in .env}/${S3_PREFIX:-events}/
+    INGESTION_STORAGE_INTEGRATION: ${INGESTION_STORAGE_INTEGRATION:-GROVER_RAW_S3_INTEGRATION}
+    INGESTION_START_DATE: ${INGESTION_START_DATE:-2026-12-01}
+    INGESTION_MAX_MALFORMED_RATE: ${INGESTION_MAX_MALFORMED_RATE:-0.05}
+    # ---- Snowflake connection: key-pair service user, no password (ADR 0019) ----
+    AIRFLOW_CONN_SNOWFLAKE_DEFAULT: >-
+      {"conn_type": "snowflake",
+       "login": "${AIRFLOW_SF_USER:-GROVER_AIRFLOW_SVC}",
+       "schema": "${AIRFLOW_SF_SCHEMA:-OPERATIONAL_EVENTS}",
+       "extra": {"account": "${SNOWFLAKE_ORGANIZATION_NAME:?set in .env}-${SNOWFLAKE_ACCOUNT_NAME:?set in .env}",
+                 "warehouse": "${AIRFLOW_SF_WAREHOUSE:-GROVER_INGEST_WH}",
+                 "database": "${AIRFLOW_SF_DATABASE:-GROVER_RAW}",
+                 "role": "${AIRFLOW_SF_ROLE:-GROVER_RAW_LOADER}",
+                 "private_key_file": "/opt/airflow/secrets/snowflake_rsa_key.p8"}}
+  volumes:
+    - ./pipeline:/opt/airflow/pipeline
+    - ${AIRFLOW_SF_PRIVATE_KEY_PATH:-./.secrets/airflow_svc_rsa_key.p8}:/opt/airflow/secrets/snowflake_rsa_key.p8:ro
+    - airflow-logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /opt/airflow/logs && chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs
+        exec /entrypoint airflow version
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-airflow}
+    user: "0:0"
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-db:
+  airflow-logs:

@@ -21,7 +21,8 @@ Task runner is [Taskfile](https://taskfile.dev) (`Taskfile.yml`); CI calls the s
 - `task setup` — `uv sync --all-packages` + pre-commit hooks (Python 3.12, lockfile `uv.lock`)
 - `task lint` / `task fmt` / `task typecheck` / `task test` / `task check` (= CI)
 - `task test -- generator/tests` — pass pytest args after `--`; `task test:integration` for real-cloud tests
-- `task gen:build`, `task up`, `task down`, `task tf:fmt`, `task tf:validate`, `task lint:docker`
+- `task up` / `task down` (Airflow at :8080, airflow/airflow), `task dag:test -- <logical date>`
+- `task gen:build`, `task tf:fmt`, `task tf:validate`, `task lint:docker`, `task sf:*` / `task aws:*` / `task link:*` (infra)
 
 ## Conventions
 - **Runtime parity with Amazon MWAA**: Python 3.12, Airflow 3.3.1, providers pinned from Airflow's
