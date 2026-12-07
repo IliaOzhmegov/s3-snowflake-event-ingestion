@@ -9,7 +9,7 @@ vars:
   # Terraform only uses what providers.tf sets explicitly. Static AWS keys are stripped too: Terraform always
   # uses AWS_PROFILE (SSO), never keys meant for other tools.
   TF_CLEAN_ENV: env -u SNOWFLAKE_USER -u SNOWFLAKE_ROLE -u SNOWFLAKE_WAREHOUSE -u SNOWFLAKE_DATABASE -u SNOWFLAKE_SCHEMA -u SNOWFLAKE_PASSWORD -u SNOWFLAKE_PRIVATE_KEY_PATH -u SNOWFLAKE_AUTHENTICATOR -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN
-  GENERATOR_IMAGE: '{{if env "DOCKERHUB_USER"}}{{env "DOCKERHUB_USER"}}/{{end}}grover-event-generator'
+  GENERATOR_IMAGE: '{{if .DOCKERHUB_USER}}{{.DOCKERHUB_USER}}/{{end}}grover-event-generator'
   TAG: '{{.TAG | default "latest"}}'
   TF_DIR: infra/terraform
 
@@ -79,10 +79,14 @@ tasks:
     preconditions:
       - sh: '[ -n "$DOCKERHUB_USER" ]'
         msg: set DOCKERHUB_USER (in .env or the environment)
+    vars:
+      VERSION:
+        sh: grep -m1 '^version' generator/pyproject.toml | cut -d'"' -f2
     cmds:
+      # One multi-arch manifest (Apple Silicon + x86 reviewers), tagged latest and the package version.
       - >-
         docker buildx build --platform linux/amd64,linux/arm64
-        -f generator/Dockerfile -t {{.GENERATOR_IMAGE}}:{{.TAG}} --push .
+        -f generator/Dockerfile -t {{.GENERATOR_IMAGE}}:latest -t {{.GENERATOR_IMAGE}}:{{.VERSION}} --push .
 
   up:
     desc: Start the Airflow stack (http://localhost:8080, airflow/airflow)

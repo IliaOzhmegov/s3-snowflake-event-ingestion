@@ -35,7 +35,7 @@ role). Airflow needs **no AWS credentials**: it reaches S3 through Snowflake.
 
 | | Status |
 |---|---|
-| Mock data generator + Docker image | ✅ built, 36 tests |
+| Mock data generator + Docker image | ✅ built, 36 tests, public on Docker Hub: [`iliaozhmegovtech/grover-event-generator`](https://hub.docker.com/r/iliaozhmegovtech/grover-event-generator) (amd64 + arm64) |
 | COPY INTO pipeline (`events_copy_into`) + docker-compose Airflow | ✅ built, 35 tests, verified on real S3 + Snowflake (first load + idempotent rerun) |
 | Infrastructure as code (Terraform: S3, Snowflake, S3 ↔ Snowflake link) | ✅ applied and verified |
 | CI (lint, types, tests, image build) | ✅ configured |
@@ -69,7 +69,7 @@ key file in `.secrets/`.
 
 ### 3. Generate source data
 ```bash
-docker run --rm --env-file .env <dockerhub-user>/grover-event-generator:latest
+docker run --rm --env-file .env iliaozhmegovtech/grover-event-generator:latest
 ```
 Using an AWS profile/SSO instead of keys: add `-v ~/.aws:/home/app/.aws:ro -e AWS_PROFILE=<profile>`.
 Writes 20–60 files per day for the last 3 complete days (UTC) to `s3://$S3_BUCKET/events/dt=YYYY-MM-DD/`,

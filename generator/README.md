@@ -15,14 +15,14 @@ Event contract: [docs/events.md](../docs/events.md). Design: [ADR 0015](../docs/
 docker run --rm \
   -e S3_BUCKET=my-bucket -e AWS_DEFAULT_REGION=eu-central-1 \
   -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
-  <dockerhub-user>/grover-event-generator:latest
+  iliaozhmegovtech/grover-event-generator:latest
 
 # ...or an AWS profile / SSO session from your machine
 docker run --rm -v ~/.aws:/home/app/.aws:ro -e AWS_PROFILE=my-profile \
-  -e S3_BUCKET=my-bucket <dockerhub-user>/grover-event-generator:latest
+  -e S3_BUCKET=my-bucket iliaozhmegovtech/grover-event-generator:latest
 
 # ...or everything from the repo's .env
-docker run --rm --env-file .env <dockerhub-user>/grover-event-generator:latest
+docker run --rm --env-file .env iliaozhmegovtech/grover-event-generator:latest
 ```
 
 Needs only `s3:PutObject` on the prefix and `s3:ListBucket` (for the startup bucket check).
