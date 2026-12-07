@@ -11,8 +11,9 @@ orchestrated by Airflow. The repository is public: never commit secrets, account
   `src/ingestion/` (helpers). Two load paths: `events_copy_into` (Airflow-driven COPY INTO) and
   `events_snowpipe` (Snowpipe auto-ingest; Airflow monitors + transforms).
 - `docker-compose.yaml` (root) — local Airflow 3 stack.
-- `infra/terraform/{aws,snowflake}` — account-level objects + access (warehouse, database, schema, roles, users,
-  storage integration; bucket, IAM). Schema objects (tables, file format, stage, pipe) are SQL in `pipeline/sql/ddl`.
+- `infra/terraform/` — three stacks applied in order: `aws` (landing bucket), `snowflake` (database, schema, warehouse,
+  roles, users), `s3_integration` (IAM role + storage integration; reads both via remote state). Schema objects
+  (tables, file format, stage, pipe) are SQL in `pipeline/sql/ddl`.
 - `docs/decisions/` — ADRs. `docs/architecture.md` — data flow.
 
 ## Commands

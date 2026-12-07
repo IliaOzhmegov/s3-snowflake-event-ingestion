@@ -6,8 +6,9 @@ dotenv: [".env"]
 
 vars:
   # Snowflake drivers/provider read SNOWFLAKE_* env vars implicitly (e.g. SNOWFLAKE_WAREHOUSE); strip them so
-  # Terraform only uses what providers.tf sets explicitly.
-  TF_CLEAN_ENV: env -u SNOWFLAKE_USER -u SNOWFLAKE_ROLE -u SNOWFLAKE_WAREHOUSE -u SNOWFLAKE_DATABASE -u SNOWFLAKE_SCHEMA -u SNOWFLAKE_PASSWORD -u SNOWFLAKE_PRIVATE_KEY_PATH -u SNOWFLAKE_AUTHENTICATOR
+  # Terraform only uses what providers.tf sets explicitly. Static AWS keys are stripped too: Terraform always
+  # uses AWS_PROFILE (SSO), never keys meant for other tools.
+  TF_CLEAN_ENV: env -u SNOWFLAKE_USER -u SNOWFLAKE_ROLE -u SNOWFLAKE_WAREHOUSE -u SNOWFLAKE_DATABASE -u SNOWFLAKE_SCHEMA -u SNOWFLAKE_PASSWORD -u SNOWFLAKE_PRIVATE_KEY_PATH -u SNOWFLAKE_AUTHENTICATOR -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN
   GENERATOR_IMAGE: '{{if env "DOCKERHUB_USER"}}{{env "DOCKERHUB_USER"}}/{{end}}grover-event-generator'
   TAG: '{{.TAG | default "latest"}}'
   TF_DIR: infra/terraform
@@ -144,6 +145,47 @@ tasks:
     dir: '{{.TF_DIR}}/snowflake'
     cmds: ['{{.TF_CLEAN_ENV}} terraform apply tfplan']
 
+  aws:plan:
+    desc: terraform plan for the AWS landing bucket (needs AWS_PROFILE + `aws sso login`)
+    dir: '{{.TF_DIR}}/aws'
+    vars:
+      ENV: '{{.ENV | default "prod"}}'
+    preconditions:
+      - sh: '[ -n "$AWS_PROFILE" ]'
+        msg: set AWS_PROFILE in .env (see `aws configure sso`)
+      - sh: '{{.TF_CLEAN_ENV}} aws sts get-caller-identity >/dev/null 2>&1'
+        msg: AWS session missing or expired - run `aws sso login`
+    cmds:
+      - terraform init -input=false
+      - '{{.TF_CLEAN_ENV}} terraform plan -var-file=envs/{{.ENV}}.tfvars -out=tfplan {{.CLI_ARGS}}'
+
+  aws:apply:
+    desc: Apply the saved AWS plan from aws:plan
+    dir: '{{.TF_DIR}}/aws'
+    cmds: ['{{.TF_CLEAN_ENV}} terraform apply tfplan']
+
+  link:plan:
+    desc: terraform plan for the S3 <-> Snowflake link (IAM role + storage integration); needs aws + sf applied
+    dir: '{{.TF_DIR}}/s3_integration'
+    vars:
+      ENV: '{{.ENV | default "prod"}}'
+    env:
+      TF_VAR_organization_name: '{{.SNOWFLAKE_ORGANIZATION_NAME}}'
+      TF_VAR_account_name: '{{.SNOWFLAKE_ACCOUNT_NAME}}'
+    preconditions:
+      - sh: '{{.TF_CLEAN_ENV}} aws sts get-caller-identity >/dev/null 2>&1'
+        msg: AWS session missing or expired - run `aws sso login`
+      - sh: test -f ../aws/terraform.tfstate && test -f ../snowflake/terraform.tfstate
+        msg: apply the aws and snowflake stacks first (task aws:apply, task sf:apply)
+    cmds:
+      - terraform init -input=false
+      - '{{.TF_CLEAN_ENV}} terraform plan -var-file=envs/{{.ENV}}.tfvars -out=tfplan {{.CLI_ARGS}}'
+
+  link:apply:
+    desc: Apply the saved plan from link:plan
+    dir: '{{.TF_DIR}}/s3_integration'
+    cmds: ['{{.TF_CLEAN_ENV}} terraform apply tfplan']
+
   sf:clone:
     desc: Create/refresh a zero-copy dev clone, e.g. `task sf:clone PREFIX=DEV_IO` -> DEV_IO_GROVER_RAW
     vars:
@@ -159,5 +201,5 @@ tasks:
   tf:validate:
     desc: terraform validate every module
     cmds:
-      - for: [aws, snowflake]
+      - for: [aws, snowflake, s3_integration]
         cmd: '[ -z "$(ls {{.TF_DIR}}/{{.ITEM}}/*.tf 2>/dev/null)" ] || (cd {{.TF_DIR}}/{{.ITEM}} && terraform init -backend=false -input=false && terraform validate)'

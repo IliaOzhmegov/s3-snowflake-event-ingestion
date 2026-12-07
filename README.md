@@ -12,7 +12,7 @@ small operational event files from AWS S3 into Snowflake, orchestrated by Apache
 | Mock data generator | [`generator/`](generator/) | Python CLI + public Docker image writing tens of 2–16 KB NDJSON event files per day (last 3 days) to S3 |
 | Ingestion pipeline | [`pipeline/`](pipeline/) | Airflow DAGs: `events_copy_into` (COPY INTO) and `events_snowpipe` (Snowpipe), SQL, helpers |
 | Airflow stack | [`docker-compose.yaml`](docker-compose.yaml) | Local Airflow 3 (LocalExecutor + Postgres) |
-| Infrastructure | [`infra/terraform/`](infra/terraform/) | S3, IAM, storage integration, stage, pipe, S3→SQS notification |
+| Infrastructure | [`infra/terraform/`](infra/terraform/) | `aws` (S3 bucket), `snowflake` (database, roles, users), `s3_integration` (IAM role + storage integration) |
 | Decisions | [`docs/decisions/`](docs/decisions/) | ADRs explaining *why* for every choice |
 
 Architecture diagram: [`docs/architecture.md`](docs/architecture.md). Event contract: [`docs/events.md`](docs/events.md).
@@ -72,6 +72,7 @@ more config entry. Details: [ADR 0017](docs/decisions/0017-real-world-source-top
 | [0017](docs/decisions/0017-real-world-source-topology.md) | **real life: events come from separate systems** | per-source schemas, mechanisms and owners; how this pipeline generalises |
 | [0018](docs/decisions/0018-dev-databases-zero-copy-clones.md) | `GROVER_RAW` via Terraform, dev DB `DEV_IO_GROVER_RAW` as zero-copy clone | realistic dev data in seconds, no storage cost, no drift |
 | [0019](docs/decisions/0019-snowflake-automation-auth.md) | key-pair service users for Terraform and Airflow | non-interactive, MFA-safe; browser SSO needs a SAML IdP |
+| [0020](docs/decisions/0020-aws-landing-and-snowflake-link.md) | hardened landing bucket, read-only IAM role + storage integration in a separate stack | least privilege, no AWS keys in Airflow, one-apply trust setup |
 
 ## Development
 

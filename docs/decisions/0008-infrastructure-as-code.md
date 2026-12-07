@@ -28,6 +28,6 @@ Split by **who owns the object and how often it changes**:
 - The loader role owns what it creates, so the DAG can evolve its schema objects without platform tickets.
 
 ## Consequences
-- Storage integration is the one preview resource we need (it is account-level and security-sensitive, so it
-  belongs to Terraform); it is enabled explicitly via `preview_features_enabled`.
+- The storage integration (`snowflake_storage_integration_aws`) is account-level and security-sensitive, so it
+  belongs to Terraform; in provider 2.24 this resource is already stable (no preview opt-in needed).
 - Reviewers need Terraform for the account-level setup; the README also lists the equivalent SQL.
