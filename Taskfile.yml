@@ -190,6 +190,28 @@ tasks:
     dir: '{{.TF_DIR}}/s3_integration'
     cmds: ['{{.TF_CLEAN_ENV}} terraform apply tfplan']
 
+  link:destroy:
+    desc: Destroy the S3 <-> Snowflake link (IAM role + storage integration). Asks for confirmation.
+    dir: '{{.TF_DIR}}/s3_integration'
+    env:
+      TF_VAR_organization_name: '{{.SNOWFLAKE_ORGANIZATION_NAME}}'
+      TF_VAR_account_name: '{{.SNOWFLAKE_ACCOUNT_NAME}}'
+    cmds: ['{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars']
+
+  sf:destroy:
+    desc: Destroy GROVER_RAW and its roles/users/warehouse (drop dev clones first). Asks for confirmation.
+    dir: '{{.TF_DIR}}/snowflake'
+    env:
+      TF_VAR_organization_name: '{{.SNOWFLAKE_ORGANIZATION_NAME}}'
+      TF_VAR_account_name: '{{.SNOWFLAKE_ACCOUNT_NAME}}'
+      TF_VAR_developer_users: '["{{.SNOWFLAKE_ADMIN_USER}}"]'
+    cmds: ['{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars']
+
+  aws:destroy:
+    desc: Destroy the landing bucket (must be empty, incl. old versions). Asks for confirmation.
+    dir: '{{.TF_DIR}}/aws'
+    cmds: ['{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars']
+
   sf:clone:
     desc: Create/refresh a zero-copy dev clone, e.g. `task sf:clone PREFIX=DEV_IO` -> DEV_IO_GROVER_RAW
     vars:

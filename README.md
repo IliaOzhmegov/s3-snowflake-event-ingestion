@@ -46,6 +46,23 @@ role). Airflow needs **no AWS credentials**: it reaches S3 through Snowflake.
 Everything else — Terraform, decision records, dev clones, multi-account AWS — is production context I'd expect
 in a real data platform; each piece is explained in one short ADR and can be skipped.
 
+## Thought process
+
+1. **Fix the two legacy failures first.** The legacy job is slow because it scans everything and dangerous because it
+   overwrites. So each run is scoped to one landing day (`dt=` prefix), and the table is append-only, with
+   Snowflake's load metadata making reruns no-ops. Everything else builds on these two changes.
+2. **Never lose data silently.** Small event files from many producers *will* contain bad lines, duplicates and late
+   events. The raw layer keeps every line as it arrived (with file lineage); bad lines are flagged, not dropped, and
+   the run fails only when the error rate says something is really wrong.
+3. **Make every run explain itself.** Each run compares what S3 listed with what the table holds and writes one row
+   to `LOAD_AUDIT`. Anyone, including a data champion, can answer "did yesterday load completely?" with one query.
+4. **Raw stays raw, business logic lives in dbt.** The pipeline stops at a stable, schema-drift-tolerant `VARIANT`
+   layer. Deduplication, typing and business rules belong in dbt, where ~30 champions can build on one shared,
+   reviewed contract instead of on the ingestion code.
+5. **Build the deterministic path, design the event-driven one.** COPY INTO per day is easy to backfill, test and
+   reason about, so that is what is built and verified. Snowpipe auto-ingest is the natural production next step and
+   is designed, not implemented ([ADR 0004](docs/decisions/0004-two-load-paths.md)).
+
 ## Run it end to end
 
 **Prerequisites:** Docker with Compose v2; an AWS account (CLI configured); a Snowflake account where you can use
@@ -69,6 +86,7 @@ key file in `.secrets/`.
 
 ### 3. Generate source data
 ```bash
+docker pull iliaozhmegovtech/grover-event-generator:latest
 docker run --rm --env-file .env iliaozhmegovtech/grover-event-generator:latest
 ```
 Using an AWS profile/SSO instead of keys: add `-v ~/.aws:/home/app/.aws:ro -e AWS_PROFILE=<profile>`.
@@ -82,7 +100,8 @@ docker compose up -d        # or: task up
 ```
 Open http://localhost:8080 (login `airflow` / `airflow`) and **unpause `events_copy_into`**. Catch-up creates one
 run per landing day since `INGESTION_START_DATE` (default `2026-12-01`): days without files are **skipped**, days
-with files are **loaded and checked**. To load one day directly: `task dag:test -- <YYYY-MM-DD of the next day>`.
+with files are **loaded and checked**. Tip: set `INGESTION_START_DATE` in `.env` to the first day the generator
+wrote (3 days ago) to avoid a long tail of empty catch-up runs. To load one day directly: `task dag:test -- <YYYY-MM-DD of the next day>`.
 
 ### 5. Verify
 In Snowsight (`GROVER_RAW.OPERATIONAL_EVENTS`):
@@ -206,6 +225,9 @@ task check              # ruff, sqlfluff, mypy, pytest (exactly what CI runs)
 task test -- -k naming  # pass pytest args after --
 task --list             # everything else (gen:build, up, dag:test, tf:validate, ...)
 ```
+
+Built with [Claude Code](https://claude.com/claude-code) as a coding assistant; its project configuration is in
+`CLAUDE.md` and `.claude/`.
 
 ```
 generator/   event generator package, Dockerfile, tests
