@@ -12,6 +12,12 @@ repos:
       - id: detect-private-key
       - id: check-merge-conflict
 
+  # Same hadolint version as CI (hadolint-action v3.1.0); runs in Docker, so no local install needed.
+  - repo: https://github.com/hadolint/hadolint
+    rev: v2.12.0
+    hooks:
+      - id: hadolint-docker
+
   - repo: local
     hooks:
       - id: ruff-check

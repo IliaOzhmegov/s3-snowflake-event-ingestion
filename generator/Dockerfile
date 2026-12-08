@@ -1,10 +1,8 @@
 # syntax=docker/dockerfile:1
 # Build from the repo root:  docker build -f generator/Dockerfile -t <user>/grover-event-generator .
 
-ARG PYTHON_IMAGE=python:3.12-slim
-
 # ---------- build: resolve from the workspace lockfile, install only this member ----------
-FROM ${PYTHON_IMAGE} AS build
+FROM python:3.12-slim AS build
 COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -24,7 +22,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --package event-generator --no-editable
 
 # ---------- runtime: just the venv, non-root ----------
-FROM ${PYTHON_IMAGE}
+FROM python:3.12-slim
 LABEL org.opencontainers.image.title="grover-event-generator" \
       org.opencontainers.image.description="Writes 2-16 KB NDJSON rental-lifecycle event files to S3 (dt=YYYY-MM-DD prefixes)" \
       org.opencontainers.image.source="https://github.com/IliaOzhmegov/s3-snowflake-event-ingestion"
