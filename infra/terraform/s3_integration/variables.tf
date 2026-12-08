@@ -21,7 +21,7 @@ variable "environment" {
 }
 
 variable "s3_prefix" {
-  description = "Only this prefix of the bucket is readable by Snowflake."
+  description = "Only this prefix of the bucket is readable by Snowflake. Single source: S3_PREFIX in .env."
   type        = string
   default     = "events"
 }

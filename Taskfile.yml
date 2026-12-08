@@ -22,7 +22,7 @@ tasks:
 
   doctor:
     desc: Check prerequisites (Docker, port 8080, AWS CLI + credentials, openssl, optional tools)
-    cmds: [./scripts/check_prereqs.sh]
+    cmds: [./infra/scripts/check_prereqs.sh]
 
   setup:
     desc: Install all Python deps + git hooks
@@ -113,8 +113,8 @@ tasks:
     cmds: ['docker compose exec airflow-scheduler airflow dags test events_copy_into {{.CLI_ARGS}}']
 
   down:
-    desc: Stop the Airflow stack
-    cmds: [docker compose down]
+    desc: 'Stop the Airflow stack (`task down -- -v` also deletes its local data: metadata database, logs)'
+    cmds: ['docker compose down {{.CLI_ARGS}}']
 
   logs:
     desc: Tail Airflow logs
@@ -165,12 +165,46 @@ tasks:
     dir: '{{.TF_DIR}}/snowflake'
     cmds: ['{{.TF_CLEAN_ENV}} terraform apply tfplan']
 
+  aws:login:
+    desc: Log in to AWS SSO with AWS_PROFILE from .env (repeat when a task reports expired credentials)
+    preconditions:
+      - sh: '[ -n "$AWS_PROFILE" ]'
+        msg: set AWS_PROFILE in .env
+    cmds: [aws sso login]
+
+  aws:bucket-name:
+    desc: Set S3_BUCKET in .env to prod-grover-operational-events-<AWS account id> (only if it is still empty)
+    silent: true
+    preconditions:
+      - sh: test -f .env
+        msg: create .env first (cp .env.example .env)
+      - sh: aws sts get-caller-identity >/dev/null 2>&1
+        msg: AWS session missing or expired - run `task aws:login`
+    cmds:
+      - |
+        if [ -n "$S3_BUCKET" ]; then
+          echo "S3_BUCKET is already set in .env ($S3_BUCKET) - left unchanged."
+          exit 0
+        fi
+        BUCKET="prod-grover-operational-events-$(aws sts get-caller-identity --query Account --output text)"
+        # Replace the empty S3_BUCKET= line, or append one if .env has none (portable: no sed -i).
+        if grep -q '^S3_BUCKET=' .env; then
+          awk -v b="$BUCKET" '/^S3_BUCKET=/{print "S3_BUCKET=" b; next} {print}' .env > .env.tmp && mv .env.tmp .env
+        else
+          echo "S3_BUCKET=$BUCKET" >> .env
+        fi
+        echo "Set S3_BUCKET=$BUCKET in .env. Next: task aws:plan"
+
   aws:plan:
     desc: terraform plan for the AWS landing bucket (needs AWS_PROFILE + `aws sso login`)
     dir: '{{.TF_DIR}}/aws'
     vars:
       ENV: '{{.ENV | default "prod"}}'
+    env:
+      TF_VAR_bucket_name: '{{.S3_BUCKET}}'
     preconditions:
+      - sh: '[ -n "$S3_BUCKET" ]'
+        msg: set S3_BUCKET in .env
       - sh: '[ -n "$AWS_PROFILE" ]'
         msg: set AWS_PROFILE in .env (see `aws configure sso`)
       - sh: '{{.TF_CLEAN_ENV}} aws sts get-caller-identity >/dev/null 2>&1'
@@ -192,6 +226,7 @@ tasks:
     env:
       TF_VAR_organization_name: '{{.SNOWFLAKE_ORGANIZATION_NAME}}'
       TF_VAR_account_name: '{{.SNOWFLAKE_ACCOUNT_NAME}}'
+      TF_VAR_s3_prefix: '{{.S3_PREFIX | default "events"}}'
     preconditions:
       - sh: '{{.TF_CLEAN_ENV}} aws sts get-caller-identity >/dev/null 2>&1'
         msg: AWS session missing or expired - run `aws sso login`
@@ -212,6 +247,7 @@ tasks:
     env:
       TF_VAR_organization_name: '{{.SNOWFLAKE_ORGANIZATION_NAME}}'
       TF_VAR_account_name: '{{.SNOWFLAKE_ACCOUNT_NAME}}'
+      TF_VAR_s3_prefix: '{{.S3_PREFIX | default "events"}}'
     preconditions:
       - sh: '{{.TF_CLEAN_ENV}} aws sts get-caller-identity >/dev/null 2>&1'
         msg: AWS session missing or expired - run `aws sso login`
@@ -226,73 +262,49 @@ tasks:
       TF_VAR_developer_users: '["{{.SNOWFLAKE_ADMIN_USER}}"]'
     cmds: ['{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars']
 
-  aws:destroy:
-    desc: Destroy the landing bucket (must be empty, incl. old versions). Asks for confirmation.
-    dir: '{{.TF_DIR}}/aws'
-    preconditions:
-      - sh: '{{.TF_CLEAN_ENV}} aws sts get-caller-identity >/dev/null 2>&1'
-        msg: AWS session missing or expired - run `aws sso login`
-    cmds: ['{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars']
-
-  # ---------- manual setup without Terraform (infra/manual) ----------
-  manual:bucket:
-    desc: Create the landing bucket S3_BUCKET (private) in AWS_DEFAULT_REGION
-    preconditions:
-      - sh: '[ -n "$S3_BUCKET" ] && [ -n "$AWS_DEFAULT_REGION" ]'
-        msg: set S3_BUCKET and AWS_DEFAULT_REGION in .env
-    cmds:
-      - |
-        if [ "$AWS_DEFAULT_REGION" = "us-east-1" ]; then
-          aws s3api create-bucket --bucket "$S3_BUCKET"
-        else
-          aws s3api create-bucket --bucket "$S3_BUCKET" --region "$AWS_DEFAULT_REGION" \
-            --create-bucket-configuration LocationConstraint="$AWS_DEFAULT_REGION"
-        fi
-      - >-
-        aws s3api put-public-access-block --bucket "$S3_BUCKET" --public-access-block-configuration
-        BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-      - echo "bucket s3://$S3_BUCKET ready"
-
-  manual:snowflake-sql:
-    desc: Print infra/manual/snowflake_setup.sql with bucket, AWS account and Airflow public key filled in
-    deps: [sf:keygen]
+  aws:empty:
+    desc: Delete every object and old version in S3_BUCKET (needed before aws:destroy). Asks for confirmation.
+    prompt: This permanently deletes all files and versions in s3://{{.S3_BUCKET}}. Continue?
     silent: true
     preconditions:
       - sh: '[ -n "$S3_BUCKET" ]'
         msg: set S3_BUCKET in .env
       - sh: aws sts get-caller-identity >/dev/null 2>&1
-        msg: AWS credentials missing/expired (aws sso login, or set AWS_ACCESS_KEY_ID/...)
+        msg: AWS session missing or expired - run `task aws:login`
     cmds:
       - |
-        ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
-        KEY=$(grep -v -- '-----' .secrets/airflow_svc_rsa_key.pub | tr -d '\n')
-        sed -e "s|<BUCKET>|$S3_BUCKET|g" -e "s|<AWS_ACCOUNT_ID>|$ACCOUNT|g" -e "s|<AIRFLOW_PUBLIC_KEY>|$KEY|g" \
-          infra/manual/snowflake_setup.sql
+        if ! aws s3api head-bucket --bucket "$S3_BUCKET" >/dev/null 2>&1; then
+          echo "s3://$S3_BUCKET not found - nothing to empty"; exit 0
+        fi
+        tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+        # Every object version and delete marker as "key<TAB>version id" (keys here never contain tabs/quotes).
+        aws s3api list-object-versions --bucket "$S3_BUCKET" --output text \
+          --query '[Versions, DeleteMarkers][][].[Key, VersionId]' | awk -F'\t' 'NF == 2' > "$tmp/all"
+        total=$(wc -l < "$tmp/all" | tr -d ' ')
+        # delete-objects takes at most 1000 keys per call
+        split -l 1000 "$tmp/all" "$tmp/chunk."
+        for f in "$tmp"/chunk.*; do
+          [ -s "$f" ] || continue
+          awk -F'\t' 'BEGIN { printf "{\"Quiet\":true,\"Objects\":[" }
+            { printf "%s{\"Key\":\"%s\",\"VersionId\":\"%s\"}", (NR > 1 ? "," : ""), $1, $2 }
+            END { print "]}" }' "$f" > "$tmp/delete.json"
+          aws s3api delete-objects --bucket "$S3_BUCKET" --delete "file://$tmp/delete.json" >/dev/null
+        done
+        echo "Deleted $total object versions from s3://$S3_BUCKET"
 
-  manual:iam-role:
-    desc: 'Create the IAM role Snowflake assumes: task manual:iam-role IAM_USER_ARN=... EXTERNAL_ID=... (from DESC INTEGRATION)'
-    requires:
-      vars: [IAM_USER_ARN, EXTERNAL_ID]
+  aws:destroy:
+    desc: Empty (aws:empty) and destroy the landing bucket. Asks for confirmation.
+    dir: '{{.TF_DIR}}/aws'
+    env:
+      TF_VAR_bucket_name: '{{.S3_BUCKET}}'
     preconditions:
       - sh: '[ -n "$S3_BUCKET" ]'
         msg: set S3_BUCKET in .env
+      - sh: '{{.TF_CLEAN_ENV}} aws sts get-caller-identity >/dev/null 2>&1'
+        msg: AWS session missing or expired - run `aws sso login`
     cmds:
-      - |
-        tmp=$(mktemp -d)
-        sed -e "s|<STORAGE_AWS_IAM_USER_ARN>|{{.IAM_USER_ARN}}|" -e "s|<STORAGE_AWS_EXTERNAL_ID>|{{.EXTERNAL_ID}}|" \
-          infra/manual/trust-policy.json > "$tmp/trust.json"
-        sed -e "s|<BUCKET>|$S3_BUCKET|g" infra/manual/read-policy.json > "$tmp/read.json"
-        if aws iam get-role --role-name grover-snowflake-s3-read >/dev/null 2>&1; then
-          aws iam update-assume-role-policy --role-name grover-snowflake-s3-read --policy-document "file://$tmp/trust.json"
-        else
-          aws iam create-role --role-name grover-snowflake-s3-read \
-            --description "Assumed by Snowflake storage integration GROVER_RAW_S3_INTEGRATION (read-only)" \
-            --assume-role-policy-document "file://$tmp/trust.json" >/dev/null
-        fi
-        aws iam put-role-policy --role-name grover-snowflake-s3-read --policy-name read-events \
-          --policy-document "file://$tmp/read.json"
-        rm -rf "$tmp"
-        echo "IAM role grover-snowflake-s3-read ready (read-only on s3://$S3_BUCKET/events/)"
+      - task: aws:empty
+      - '{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars'
 
   sf:clone:
     desc: Create/refresh a zero-copy dev clone, e.g. `task sf:clone PREFIX=DEV_IO` -> DEV_IO_GROVER_RAW

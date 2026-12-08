@@ -27,7 +27,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 FROM ${PYTHON_IMAGE}
 LABEL org.opencontainers.image.title="grover-event-generator" \
       org.opencontainers.image.description="Writes 2-16 KB NDJSON rental-lifecycle event files to S3 (dt=YYYY-MM-DD prefixes)" \
-      org.opencontainers.image.source="https://github.com/OWNER/grover_assessment"
+      org.opencontainers.image.source="https://github.com/IliaOzhmegov/s3-snowflake-event-ingestion"
 
 RUN useradd --create-home --uid 10001 app
 COPY --from=build /opt/venv /opt/venv

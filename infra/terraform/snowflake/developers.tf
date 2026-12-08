@@ -14,6 +14,13 @@ resource "snowflake_grant_account_role" "developer_to_sysadmin" {
   parent_role_name = "SYSADMIN"
 }
 
+# Developers read the raw layer (e.g. the README's verify queries) through the reader role.
+resource "snowflake_grant_account_role" "reader_to_developer" {
+  provider         = snowflake.securityadmin
+  role_name        = snowflake_account_role.reader.name
+  parent_role_name = snowflake_account_role.developer.name
+}
+
 resource "snowflake_grant_account_role" "developer_to_user" {
   for_each  = toset(var.developer_users)
   provider  = snowflake.securityadmin

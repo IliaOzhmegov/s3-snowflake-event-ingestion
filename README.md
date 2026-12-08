@@ -5,65 +5,131 @@ small operational event files from AWS S3 into Snowflake, orchestrated by Apache
 
 ## Before you start
 
-To run the pipeline end to end you need the following. `task doctor` (step 0) checks everything that can
-be checked from your machine.
+> **Tested on macOS** (Apple Silicon, OrbStack as the Docker runtime). Linux should work, as every step uses standard tools
+> (Docker, AWS CLI, `sh`), but it has not been tested.
+
+To run the pipeline end to end you need the following. Install Task first; `task doctor` then checks
+everything else that can be checked from your machine.
 
 | You need | For |
 |---|---|
-| [Task](https://taskfile.dev/installation/): `brew install go-task` (macOS) or `sh -c "$(curl -fsSL https://taskfile.dev/install.sh)" -- -d -b ~/.local/bin` | running every step below |
+| [Task](https://taskfile.dev) (see *Install Task*) | running every step below |
 | Docker with Compose v2, ~4 GB RAM for Docker, port 8080 free | generator image + Airflow stack |
 | AWS CLI v2, credentials allowed to create an S3 bucket and an IAM role | landing bucket + the role Snowflake assumes |
-| A Snowflake account where you can use `ACCOUNTADMIN` once (a trial works) | database, roles, Airflow's user, storage integration |
+| A Snowflake account where you can create a warehouse, database, role, user and a storage integration (the integration needs `ACCOUNTADMIN` or the `CREATE INTEGRATION` privilege; a trial works). Not checked by `task doctor`: a missing privilege shows up as an error when you run the Snowflake setup | database, roles, Airflow's user, storage integration |
 | `openssl` (preinstalled on macOS/Linux) | Airflow's key pair for Snowflake |
-| *Optional:* Terraform ≥ 1.6 | only for the Terraform setup path |
+| Terraform ≥ 1.6 | Snowflake, AWS and the link between them |
 
 ## Run it end to end
 
-Every step is one [Task](https://taskfile.dev) command (`task --list` shows all; each task is a few readable
+After installing Task, every step is one [Task](https://taskfile.dev) command (`task --list` shows all; each task is a few readable
 lines in [`Taskfile.yml`](Taskfile.yml) if you prefer to run the commands by hand).
 
-### 0. Check prerequisites
+### 1. Install Task
+macOS:
 ```bash
-task doctor
+brew install go-task
+task --version
 ```
-Read-only. Checks Docker (running, Compose v2, memory), port 8080, AWS CLI v2 and working credentials, `openssl`
-and the optional tools; prints ✔ / ✘ with a hint for anything missing.
+Linux (make sure `~/.local/bin` is on your `PATH`):
+```bash
+sh -c "$(curl -fsSL https://taskfile.dev/install.sh)" -- -d -b ~/.local/bin
+task --version
+```
+Other options (apt, snap, npm, Windows): [taskfile.dev/installation](https://taskfile.dev/installation/).
 
-### 1. Configure
+### 2. Clone
+```bash
+git clone git@github.com:IliaOzhmegov/s3-snowflake-event-ingestion.git
+cd s3-snowflake-event-ingestion
+```
+
+### 3. Configure `.env`
 ```bash
 cp .env.example .env
 ```
-Fill in: `S3_BUCKET` (a new, globally unique bucket name), `AWS_DEFAULT_REGION` (the region of your Snowflake
-account), `SNOWFLAKE_ORGANIZATION_NAME` and `SNOWFLAKE_ACCOUNT_NAME` (your account identifier is `<org>-<account>`),
-and AWS credentials: either `AWS_PROFILE` (SSO/profile) or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
-**On Linux** also set `AIRFLOW_UID=$(id -u)` so the Airflow containers can read the key file in `.secrets/`.
+Fill in:
+- `AWS_PROFILE` (your AWS SSO profile),
+- `AWS_DEFAULT_REGION` (the region of your Snowflake account),
+- `SNOWFLAKE_ORGANIZATION_NAME`,
+- `SNOWFLAKE_ACCOUNT_NAME` (your account identifier is `<org>-<account>`),
+- `SNOWFLAKE_ADMIN_USER` (your Snowflake login; gets the developer role).
+Leave `S3_BUCKET` empty for now; you set it in *Create AWS infrastructure*.
 
-### 2. Link S3 and Snowflake (one time) — pick one
-**Manual, no Terraform (≈ 10 min)** — details in [`infra/manual/README.md`](infra/manual/README.md):
+
 ```bash
-task manual:bucket            # private landing bucket S3_BUCKET
-task manual:snowflake-sql     # prints the setup SQL with your bucket, AWS account and Airflow's public key filled in
-```
-Run the printed SQL as `ACCOUNTADMIN` in a Snowsight worksheet. Its last statement (`DESC INTEGRATION`) shows
-`STORAGE_AWS_IAM_USER_ARN` and `STORAGE_AWS_EXTERNAL_ID`; pass them on:
-```bash
-task manual:iam-role IAM_USER_ARN=<STORAGE_AWS_IAM_USER_ARN> EXTERNAL_ID=<STORAGE_AWS_EXTERNAL_ID>
+vim .env # or any other text editor of your liking
 ```
 
-**Terraform (production path):** `task sf:bootstrap-sql` (run once in Snowsight) → `task sf:plan && task sf:apply`
-→ `task aws:plan && task aws:apply` → `task link:plan && task link:apply`. See `infra/terraform/*/README.md`.
-
-### 3. Generate source data
+Then log in to AWS. Sessions expire, so repeat this whenever a task reports missing or expired credentials:
 ```bash
-task gen:run                  # pulls iliaozhmegovtech/grover-event-generator:latest and runs it with .env
+task aws:login
 ```
-Writes 20–60 files per day for the last 3 complete days (UTC) to `s3://$S3_BUCKET/events/dt=YYYY-MM-DD/`,
+
+**If you're on Linux**, also run:
+```bash
+sed -i "s/^AIRFLOW_UID=.*/AIRFLOW_UID=$(id -u)/" .env
+```
+because the Airflow containers must run as your user to read Airflow's private key in `.secrets/`
+([Airflow docs](https://airflow.apache.org/docs/apache-airflow/stable/howto/docker-compose/index.html#setting-the-right-airflow-user)).
+
+### 4. Check prerequisites
+```bash
+task doctor
+```
+Read-only. Checks Docker (running, Compose v2, memory), port 8080, AWS CLI v2 and working credentials, Task,
+`openssl` and Terraform (plus `uv`, optional); prints ✔ / ✘ with a hint for anything missing.
+
+The next three steps use Terraform (details: `infra/terraform/*/README.md`).
+
+### 5. Create Snowflake infrastructure
+Warehouse, database, schema, loader role and Airflow's service user.
+
+Print the one-time bootstrap SQL, then run it as `ACCOUNTADMIN` in a Snowsight worksheet (it creates the
+`TERRAFORM_SVC` user Terraform logs in as):
+```bash
+task sf:bootstrap-sql
+```
+Review the plan, then apply it:
+```bash
+task sf:plan
+task sf:apply
+```
+
+### 6. Create AWS infrastructure
+Set the bucket name in `.env` (`prod-grover-operational-events-<your AWS account id>`; an existing value is kept):
+```bash
+task aws:bucket-name
+```
+Then:
+```bash
+task aws:plan && task aws:apply
+```
+
+### 7. Bridge Snowflake and AWS
+A storage integration in Snowflake and a read-only IAM role it assumes in AWS.
+```bash
+task link:plan && task link:apply
+```
+
+### 8. Generate source data
+```bash
+task gen:run
+```
+Pulls the public image `iliaozhmegovtech/grover-event-generator:latest` and runs it with your `.env`. It writes
+20–60 files per day for the last 3 complete days (UTC) to `s3://$S3_BUCKET/events/dt=YYYY-MM-DD/`,
 including a few malformed lines, duplicate deliveries and late events on purpose. Options go after `--`
 (e.g. `task gen:run -- --seed 42`); all options: [`generator/README.md`](generator/README.md).
 
-### 4. Start Airflow and load
+Without Task, pull and run the image directly (the `~/.aws` mount passes your SSO login to the container):
 ```bash
-task up                       # docker compose up -d
+docker pull iliaozhmegovtech/grover-event-generator:latest
+docker run --rm --env-file .env -v ~/.aws:/home/app/.aws:ro iliaozhmegovtech/grover-event-generator:latest
+```
+
+### 9. Start Airflow and load
+```bash
+task up
 ```
 Open http://localhost:8080 (login `airflow` / `airflow`) and **unpause `events_copy_into`**. Catch-up creates one
 run per landing day since `INGESTION_START_DATE` (default `2026-12-01`): days without files are **skipped**, days
@@ -71,23 +137,55 @@ with files are **loaded and checked**. Tip: set `INGESTION_START_DATE` in `.env`
 wrote (3 days ago) to avoid a long tail of empty catch-up runs. To load one day directly:
 `task dag:test -- <YYYY-MM-DD of the next day>`, e.g. `task dag:test -- 2026-12-06` loads landing day `dt=2026-12-05`.
 
-### 5. Verify
-In Snowsight (`GROVER_RAW.OPERATIONAL_EVENTS`):
+### 10. Verify
+In a Snowsight worksheet:
 ```sql
+USE ROLE GROVER_RAW_DEVELOPER;
+
 -- One row per DAG run: listed vs loaded files, rows, malformed / duplicate / late events, verdict
 SELECT LANDING_DATE, FILES_LISTED, FILES_LOADED_THIS_RUN, FILES_IN_TABLE, ROWS_TOTAL,
        ROWS_MALFORMED, DUPLICATE_EVENTS, LATE_EVENTS, STATUS, MESSAGES
-FROM LOAD_AUDIT ORDER BY CHECKED_AT DESC;
+FROM GROVER_RAW.OPERATIONAL_EVENTS.LOAD_AUDIT ORDER BY CHECKED_AT DESC;
 
 -- Events per landing day and type (NULL type = malformed line, kept on purpose)
 SELECT _LANDING_DATE, PAYLOAD:event_type::STRING AS EVENT_TYPE, COUNT(*)
-FROM LIFECYCLE_EVENTS_COPY GROUP BY 1, 2 ORDER BY 1, 2;
+FROM GROVER_RAW.OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_COPY GROUP BY 1, 2 ORDER BY 1, 2;
 
 -- Malformed lines with their source file and line number
-SELECT * FROM LIFECYCLE_EVENTS_LOAD_ERRORS LIMIT 20;
+SELECT * FROM GROVER_RAW.OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_LOAD_ERRORS LIMIT 20;
 ```
 **Idempotency check:** rerun any day (clear its tasks in the UI). The new audit row shows
 `FILES_LOADED_THIS_RUN = 0` and the table's row count does not change.
+
+## Clean up
+
+Tear down in reverse order. Each `*:destroy` task asks you to type `yes`. Run them from the same folder you set up
+from: Terraform's state (`infra/terraform/*/terraform.tfstate`) and the keys in `.secrets/` live only there.
+
+1. Stop Airflow and delete its local data (metadata database, logs):
+   ```bash
+   task down -- -v
+   ```
+2. Remove the bridge (storage integration + IAM role):
+   ```bash
+   task link:destroy
+   ```
+3. Empty the bucket, then delete it:
+   ```bash
+   task aws:empty
+   task aws:destroy
+   ```
+4. Remove the Snowflake infrastructure (database with all loaded data, warehouse, roles, Airflow's user):
+   ```bash
+   task sf:destroy
+   ```
+5. Undo the bootstrap in a Snowsight worksheet as `ACCOUNTADMIN` (`sf:destroy` needs this user, so it goes last):
+   ```sql
+   DROP USER IF EXISTS TERRAFORM_SVC;
+   REVOKE CREATE INTEGRATION ON ACCOUNT FROM ROLE SYSADMIN;
+   ```
+6. Optionally delete local leftovers: the keys (`rm -rf .secrets`) and the generator image
+   (`docker image rm iliaozhmegovtech/grover-event-generator`).
 
 ## Overview for reviewers
 
@@ -129,8 +227,9 @@ role). Airflow needs **no AWS credentials**: it reaches S3 through Snowflake.
 | Staging / production promotion | 📐 designed ([ADR 0013](docs/decisions/0013-environments-and-promotion.md)) |
 
 **Core vs. extras.** The brief's deliverables are the generator, the DAG, docker-compose, tests and this README.
-Everything else — Terraform, decision records, dev clones, multi-account AWS — is production context I'd expect
-in a real data platform; each piece is explained in one short ADR and can be skipped.
+Terraform is what the setup steps use to create the S3 bucket, the Snowflake objects and the link between them.
+Everything else — decision records, dev clones, multi-account AWS — is production context I'd expect in a real
+data platform; each piece is explained in one short ADR and can be skipped.
 
 ## Thought process
 
@@ -204,6 +303,15 @@ format, delivery mechanism, SLA and owner, and each would land in **its own raw 
 `STRIPE`, `DHL`, `WMS`, `SAP`, …), integrated later in dbt. The pipeline is built so that each such S3 feed is one
 more config entry. Details: [ADR 0017](docs/decisions/0017-real-world-source-topology.md).
 
+**Infrastructure is created, not handed over.** You may already have an S3 bucket and a Snowflake database and
+would rather just fill in a few variables than run anything as `ACCOUNTADMIN`. I can't know in advance which
+objects and permissions your accounts have, so the setup creates everything it needs from scratch with
+Terraform: one predictable path, torn down again with *Clean up*. This keeps the focus on the data engineering
+parts (the DAG, incremental loading, edge cases). Pointing the pipeline at existing resources instead means
+setting their names in `.env` (`S3_BUCKET`, `AIRFLOW_SF_*`, `INGESTION_STORAGE_INTEGRATION`) and giving Airflow's
+role usage on the warehouse, database and integration plus the right to create tables, views, file formats and
+stages in its schema.
+
 ## Design decisions
 
 Why Python 3.12 + Airflow 3.3.1 and not newer: it is the newest runtime **Amazon MWAA** offers (no Python
@@ -260,6 +368,6 @@ Built with [Claude Code](https://claude.com/claude-code) as a coding assistant; 
 ```
 generator/   event generator package, Dockerfile, tests
 pipeline/    dags/, sql/{ddl,load,checks}, src/ingestion/, tests/   (runs in the stock Airflow image)
-infra/       terraform/{aws,snowflake,s3_integration}, manual/ (no-Terraform setup), scripts/
+infra/       terraform/{aws,snowflake,s3_integration}, scripts/
 docs/        architecture.md, events.md, decisions/
 ```

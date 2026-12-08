@@ -8,10 +8,13 @@ variable "environment" {
   type = string
 }
 
-variable "bucket_name_prefix" {
-  description = "Bucket name = <environment>-<prefix>-<account id> (S3 names are global; the account id keeps them unique)."
+variable "bucket_name" {
+  description = "Landing bucket name. Single source: S3_BUCKET in .env (Taskfile passes it as TF_VAR_bucket_name)."
   type        = string
-  default     = "grover-operational-events"
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.bucket_name))
+    error_message = "bucket_name must be a valid S3 bucket name (3-63 chars, lowercase letters, digits, dots, hyphens)."
+  }
 }
 
 variable "noncurrent_version_retention_days" {

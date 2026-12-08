@@ -1,14 +1,8 @@
 data "aws_caller_identity" "current" {}
 
-locals {
-  # <env>-<purpose>-<account id>: readable everywhere the name appears (logs, Snowflake stages, IAM policies);
-  # the account id keeps it globally unique.
-  bucket_name = "${var.environment}-${var.bucket_name_prefix}-${data.aws_caller_identity.current.account_id}"
-}
-
 # Landing zone for operational event files: s3://<bucket>/events/dt=YYYY-MM-DD/<file> (ADR 0003).
 resource "aws_s3_bucket" "landing" {
-  bucket = local.bucket_name
+  bucket = var.bucket_name
 }
 
 resource "aws_s3_bucket_public_access_block" "landing" {
