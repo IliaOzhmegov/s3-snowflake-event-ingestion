@@ -3,7 +3,93 @@
 Re-architecture of a legacy *full-scan + overwrite* ingestion into an **incremental, idempotent, audited** load of
 small operational event files from AWS S3 into Snowflake, orchestrated by Apache Airflow.
 
-## For reviewers: start here
+## Before you start
+
+To run the pipeline end to end you need the following. `task doctor` (step 0) checks everything that can
+be checked from your machine.
+
+| You need | For |
+|---|---|
+| [Task](https://taskfile.dev/installation/): `brew install go-task` (macOS) or `sh -c "$(curl -fsSL https://taskfile.dev/install.sh)" -- -d -b ~/.local/bin` | running every step below |
+| Docker with Compose v2, ~4 GB RAM for Docker, port 8080 free | generator image + Airflow stack |
+| AWS CLI v2, credentials allowed to create an S3 bucket and an IAM role | landing bucket + the role Snowflake assumes |
+| A Snowflake account where you can use `ACCOUNTADMIN` once (a trial works) | database, roles, Airflow's user, storage integration |
+| `openssl` (preinstalled on macOS/Linux) | Airflow's key pair for Snowflake |
+| *Optional:* Terraform ≥ 1.6 | only for the Terraform setup path |
+
+## Run it end to end
+
+Every step is one [Task](https://taskfile.dev) command (`task --list` shows all; each task is a few readable
+lines in [`Taskfile.yml`](Taskfile.yml) if you prefer to run the commands by hand).
+
+### 0. Check prerequisites
+```bash
+task doctor
+```
+Read-only. Checks Docker (running, Compose v2, memory), port 8080, AWS CLI v2 and working credentials, `openssl`
+and the optional tools; prints ✔ / ✘ with a hint for anything missing.
+
+### 1. Configure
+```bash
+cp .env.example .env
+```
+Fill in: `S3_BUCKET` (a new, globally unique bucket name), `AWS_DEFAULT_REGION` (the region of your Snowflake
+account), `SNOWFLAKE_ORGANIZATION_NAME` and `SNOWFLAKE_ACCOUNT_NAME` (your account identifier is `<org>-<account>`),
+and AWS credentials: either `AWS_PROFILE` (SSO/profile) or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+**On Linux** also set `AIRFLOW_UID=$(id -u)` so the Airflow containers can read the key file in `.secrets/`.
+
+### 2. Link S3 and Snowflake (one time) — pick one
+**Manual, no Terraform (≈ 10 min)** — details in [`infra/manual/README.md`](infra/manual/README.md):
+```bash
+task manual:bucket            # private landing bucket S3_BUCKET
+task manual:snowflake-sql     # prints the setup SQL with your bucket, AWS account and Airflow's public key filled in
+```
+Run the printed SQL as `ACCOUNTADMIN` in a Snowsight worksheet. Its last statement (`DESC INTEGRATION`) shows
+`STORAGE_AWS_IAM_USER_ARN` and `STORAGE_AWS_EXTERNAL_ID`; pass them on:
+```bash
+task manual:iam-role IAM_USER_ARN=<STORAGE_AWS_IAM_USER_ARN> EXTERNAL_ID=<STORAGE_AWS_EXTERNAL_ID>
+```
+
+**Terraform (production path):** `task sf:bootstrap-sql` (run once in Snowsight) → `task sf:plan && task sf:apply`
+→ `task aws:plan && task aws:apply` → `task link:plan && task link:apply`. See `infra/terraform/*/README.md`.
+
+### 3. Generate source data
+```bash
+task gen:run                  # pulls iliaozhmegovtech/grover-event-generator:latest and runs it with .env
+```
+Writes 20–60 files per day for the last 3 complete days (UTC) to `s3://$S3_BUCKET/events/dt=YYYY-MM-DD/`,
+including a few malformed lines, duplicate deliveries and late events on purpose. Options go after `--`
+(e.g. `task gen:run -- --seed 42`); all options: [`generator/README.md`](generator/README.md).
+
+### 4. Start Airflow and load
+```bash
+task up                       # docker compose up -d
+```
+Open http://localhost:8080 (login `airflow` / `airflow`) and **unpause `events_copy_into`**. Catch-up creates one
+run per landing day since `INGESTION_START_DATE` (default `2026-12-01`): days without files are **skipped**, days
+with files are **loaded and checked**. Tip: set `INGESTION_START_DATE` in `.env` to the first day the generator
+wrote (3 days ago) to avoid a long tail of empty catch-up runs. To load one day directly:
+`task dag:test -- <YYYY-MM-DD of the next day>`, e.g. `task dag:test -- 2026-12-06` loads landing day `dt=2026-12-05`.
+
+### 5. Verify
+In Snowsight (`GROVER_RAW.OPERATIONAL_EVENTS`):
+```sql
+-- One row per DAG run: listed vs loaded files, rows, malformed / duplicate / late events, verdict
+SELECT LANDING_DATE, FILES_LISTED, FILES_LOADED_THIS_RUN, FILES_IN_TABLE, ROWS_TOTAL,
+       ROWS_MALFORMED, DUPLICATE_EVENTS, LATE_EVENTS, STATUS, MESSAGES
+FROM LOAD_AUDIT ORDER BY CHECKED_AT DESC;
+
+-- Events per landing day and type (NULL type = malformed line, kept on purpose)
+SELECT _LANDING_DATE, PAYLOAD:event_type::STRING AS EVENT_TYPE, COUNT(*)
+FROM LIFECYCLE_EVENTS_COPY GROUP BY 1, 2 ORDER BY 1, 2;
+
+-- Malformed lines with their source file and line number
+SELECT * FROM LIFECYCLE_EVENTS_LOAD_ERRORS LIMIT 20;
+```
+**Idempotency check:** rerun any day (clear its tasks in the UI). The new audit row shows
+`FILES_LOADED_THIS_RUN = 0` and the table's row count does not change.
+
+## Overview for reviewers
 
 **What runs where**
 
@@ -62,64 +148,6 @@ in a real data platform; each piece is explained in one short ADR and can be ski
 5. **Build the deterministic path, design the event-driven one.** COPY INTO per day is easy to backfill, test and
    reason about, so that is what is built and verified. Snowpipe auto-ingest is the natural production next step and
    is designed, not implemented ([ADR 0004](docs/decisions/0004-two-load-paths.md)).
-
-## Run it end to end
-
-**Prerequisites:** Docker with Compose v2; an AWS account (CLI configured); a Snowflake account where you can use
-`ACCOUNTADMIN` once (a trial works). Terraform and [Task](https://taskfile.dev) are optional.
-
-### 1. Configure
-```bash
-cp .env.example .env
-```
-Fill in at least: `S3_BUCKET`, `AWS_DEFAULT_REGION`, `SNOWFLAKE_ORGANIZATION_NAME`, `SNOWFLAKE_ACCOUNT_NAME`
-(your account identifier is `<org>-<account>`), and AWS credentials for the generator (`AWS_ACCESS_KEY_ID` /
-`AWS_SECRET_ACCESS_KEY`). **On Linux** also set `AIRFLOW_UID=$(id -u)` so the Airflow containers can read the
-key file in `.secrets/`.
-
-### 2. Link S3 and Snowflake (one time) — pick one
-- **Manual, no Terraform (≈ 10 min):** [`infra/manual/README.md`](infra/manual/README.md) — one SQL script in
-  Snowsight, one IAM role via the AWS CLI. Creates `GROVER_RAW`, the loader role, Airflow's key-pair user and the
-  storage integration.
-- **Terraform (production path):** `task sf:bootstrap-sql` (run once in Snowsight) → `task sf:plan && task sf:apply`
-  → `task aws:plan && task aws:apply` → `task link:plan && task link:apply`. See `infra/terraform/*/README.md`.
-
-### 3. Generate source data
-```bash
-docker pull iliaozhmegovtech/grover-event-generator:latest
-docker run --rm --env-file .env iliaozhmegovtech/grover-event-generator:latest
-```
-Using an AWS profile/SSO instead of keys: add `-v ~/.aws:/home/app/.aws:ro -e AWS_PROFILE=<profile>`.
-Writes 20–60 files per day for the last 3 complete days (UTC) to `s3://$S3_BUCKET/events/dt=YYYY-MM-DD/`,
-including a few malformed lines, duplicate deliveries and late events on purpose. Options (seed, days, rates,
-other credential styles): [`generator/README.md`](generator/README.md).
-
-### 4. Start Airflow and load
-```bash
-docker compose up -d        # or: task up
-```
-Open http://localhost:8080 (login `airflow` / `airflow`) and **unpause `events_copy_into`**. Catch-up creates one
-run per landing day since `INGESTION_START_DATE` (default `2026-12-01`): days without files are **skipped**, days
-with files are **loaded and checked**. Tip: set `INGESTION_START_DATE` in `.env` to the first day the generator
-wrote (3 days ago) to avoid a long tail of empty catch-up runs. To load one day directly: `task dag:test -- <YYYY-MM-DD of the next day>`.
-
-### 5. Verify
-In Snowsight (`GROVER_RAW.OPERATIONAL_EVENTS`):
-```sql
--- One row per DAG run: listed vs loaded files, rows, malformed / duplicate / late events, verdict
-SELECT LANDING_DATE, FILES_LISTED, FILES_LOADED_THIS_RUN, FILES_IN_TABLE, ROWS_TOTAL,
-       ROWS_MALFORMED, DUPLICATE_EVENTS, LATE_EVENTS, STATUS, MESSAGES
-FROM LOAD_AUDIT ORDER BY CHECKED_AT DESC;
-
--- Events per landing day and type (NULL type = malformed line, kept on purpose)
-SELECT _LANDING_DATE, PAYLOAD:event_type::STRING AS EVENT_TYPE, COUNT(*)
-FROM LIFECYCLE_EVENTS_COPY GROUP BY 1, 2 ORDER BY 1, 2;
-
--- Malformed lines with their source file and line number
-SELECT * FROM LIFECYCLE_EVENTS_LOAD_ERRORS LIMIT 20;
-```
-**Idempotency check:** rerun any day (clear its tasks in the UI). The new audit row shows
-`FILES_LOADED_THIS_RUN = 0` and the table's row count does not change.
 
 ## How the pipeline works
 

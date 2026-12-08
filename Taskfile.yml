@@ -1,4 +1,5 @@
 # https://taskfile.dev — install: `brew install go-task` (or see taskfile.dev/installation)
+# Start with `task doctor` (prerequisites), then follow README.md "Run it end to end".
 # Same commands I run locally I'd run in CI (.github/workflows/ci.yml).
 version: "3"
 
@@ -9,7 +10,8 @@ vars:
   # Terraform only uses what providers.tf sets explicitly. Static AWS keys are stripped too: Terraform always
   # uses AWS_PROFILE (SSO), never keys meant for other tools.
   TF_CLEAN_ENV: env -u SNOWFLAKE_USER -u SNOWFLAKE_ROLE -u SNOWFLAKE_WAREHOUSE -u SNOWFLAKE_DATABASE -u SNOWFLAKE_SCHEMA -u SNOWFLAKE_PASSWORD -u SNOWFLAKE_PRIVATE_KEY_PATH -u SNOWFLAKE_AUTHENTICATOR -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN
-  GENERATOR_IMAGE: '{{if .DOCKERHUB_USER}}{{.DOCKERHUB_USER}}/{{end}}grover-event-generator'
+  # Published image by default; set DOCKERHUB_USER to build/run/push your own.
+  GENERATOR_IMAGE: '{{.DOCKERHUB_USER | default "iliaozhmegovtech"}}/grover-event-generator'
   TAG: '{{.TAG | default "latest"}}'
   TF_DIR: infra/terraform
 
@@ -17,6 +19,10 @@ tasks:
   default:
     cmds: [task --list]
     silent: true
+
+  doctor:
+    desc: Check prerequisites (Docker, port 8080, AWS CLI + credentials, openssl, optional tools)
+    cmds: [./scripts/check_prereqs.sh]
 
   setup:
     desc: Install all Python deps + git hooks
@@ -71,8 +77,18 @@ tasks:
     cmds: ['uv run event-generator --output-dir out {{.CLI_ARGS}}']
 
   gen:run:
-    desc: Run the generator image against S3 (uses .env)
-    cmds: ['docker run --rm --env-file .env {{.GENERATOR_IMAGE}}:{{.TAG}} {{.CLI_ARGS}}']
+    desc: 'Generate source data in S3 with the published image (uses .env; extra args after --, e.g. -- --seed 42)'
+    preconditions:
+      - sh: test -f .env
+        msg: create .env first (cp .env.example .env)
+      - sh: '[ -n "$S3_BUCKET" ]'
+        msg: set S3_BUCKET in .env
+    cmds:
+      # With an AWS profile (SSO), the container needs your ~/.aws (config + cached login), read-only.
+      - >-
+        docker run --rm --pull always --env-file .env
+        {{if .AWS_PROFILE}}-v {{.HOME}}/.aws:/home/app/.aws:ro{{end}}
+        {{.GENERATOR_IMAGE}}:{{.TAG}} {{.CLI_ARGS}}
 
   gen:push:
     desc: Build multi-arch (amd64+arm64) image and push to Docker Hub (needs DOCKERHUB_USER + docker login)
@@ -196,6 +212,9 @@ tasks:
     env:
       TF_VAR_organization_name: '{{.SNOWFLAKE_ORGANIZATION_NAME}}'
       TF_VAR_account_name: '{{.SNOWFLAKE_ACCOUNT_NAME}}'
+    preconditions:
+      - sh: '{{.TF_CLEAN_ENV}} aws sts get-caller-identity >/dev/null 2>&1'
+        msg: AWS session missing or expired - run `aws sso login`
     cmds: ['{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars']
 
   sf:destroy:
@@ -210,7 +229,70 @@ tasks:
   aws:destroy:
     desc: Destroy the landing bucket (must be empty, incl. old versions). Asks for confirmation.
     dir: '{{.TF_DIR}}/aws'
+    preconditions:
+      - sh: '{{.TF_CLEAN_ENV}} aws sts get-caller-identity >/dev/null 2>&1'
+        msg: AWS session missing or expired - run `aws sso login`
     cmds: ['{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars']
+
+  # ---------- manual setup without Terraform (infra/manual) ----------
+  manual:bucket:
+    desc: Create the landing bucket S3_BUCKET (private) in AWS_DEFAULT_REGION
+    preconditions:
+      - sh: '[ -n "$S3_BUCKET" ] && [ -n "$AWS_DEFAULT_REGION" ]'
+        msg: set S3_BUCKET and AWS_DEFAULT_REGION in .env
+    cmds:
+      - |
+        if [ "$AWS_DEFAULT_REGION" = "us-east-1" ]; then
+          aws s3api create-bucket --bucket "$S3_BUCKET"
+        else
+          aws s3api create-bucket --bucket "$S3_BUCKET" --region "$AWS_DEFAULT_REGION" \
+            --create-bucket-configuration LocationConstraint="$AWS_DEFAULT_REGION"
+        fi
+      - >-
+        aws s3api put-public-access-block --bucket "$S3_BUCKET" --public-access-block-configuration
+        BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+      - echo "bucket s3://$S3_BUCKET ready"
+
+  manual:snowflake-sql:
+    desc: Print infra/manual/snowflake_setup.sql with bucket, AWS account and Airflow public key filled in
+    deps: [sf:keygen]
+    silent: true
+    preconditions:
+      - sh: '[ -n "$S3_BUCKET" ]'
+        msg: set S3_BUCKET in .env
+      - sh: aws sts get-caller-identity >/dev/null 2>&1
+        msg: AWS credentials missing/expired (aws sso login, or set AWS_ACCESS_KEY_ID/...)
+    cmds:
+      - |
+        ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+        KEY=$(grep -v -- '-----' .secrets/airflow_svc_rsa_key.pub | tr -d '\n')
+        sed -e "s|<BUCKET>|$S3_BUCKET|g" -e "s|<AWS_ACCOUNT_ID>|$ACCOUNT|g" -e "s|<AIRFLOW_PUBLIC_KEY>|$KEY|g" \
+          infra/manual/snowflake_setup.sql
+
+  manual:iam-role:
+    desc: 'Create the IAM role Snowflake assumes: task manual:iam-role IAM_USER_ARN=... EXTERNAL_ID=... (from DESC INTEGRATION)'
+    requires:
+      vars: [IAM_USER_ARN, EXTERNAL_ID]
+    preconditions:
+      - sh: '[ -n "$S3_BUCKET" ]'
+        msg: set S3_BUCKET in .env
+    cmds:
+      - |
+        tmp=$(mktemp -d)
+        sed -e "s|<STORAGE_AWS_IAM_USER_ARN>|{{.IAM_USER_ARN}}|" -e "s|<STORAGE_AWS_EXTERNAL_ID>|{{.EXTERNAL_ID}}|" \
+          infra/manual/trust-policy.json > "$tmp/trust.json"
+        sed -e "s|<BUCKET>|$S3_BUCKET|g" infra/manual/read-policy.json > "$tmp/read.json"
+        if aws iam get-role --role-name grover-snowflake-s3-read >/dev/null 2>&1; then
+          aws iam update-assume-role-policy --role-name grover-snowflake-s3-read --policy-document "file://$tmp/trust.json"
+        else
+          aws iam create-role --role-name grover-snowflake-s3-read \
+            --description "Assumed by Snowflake storage integration GROVER_RAW_S3_INTEGRATION (read-only)" \
+            --assume-role-policy-document "file://$tmp/trust.json" >/dev/null
+        fi
+        aws iam put-role-policy --role-name grover-snowflake-s3-read --policy-name read-events \
+          --policy-document "file://$tmp/read.json"
+        rm -rf "$tmp"
+        echo "IAM role grover-snowflake-s3-read ready (read-only on s3://$S3_BUCKET/events/)"
 
   sf:clone:
     desc: Create/refresh a zero-copy dev clone, e.g. `task sf:clone PREFIX=DEV_IO` -> DEV_IO_GROVER_RAW
