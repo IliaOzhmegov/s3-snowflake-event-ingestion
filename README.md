@@ -437,14 +437,15 @@ format, delivery mechanism, SLA and owner, and each would land in **its own raw 
 `STRIPE`, `DHL`, `WMS`, `SAP`, …), integrated later in dbt. The pipeline is built so that each such S3 feed is one
 more config entry. Details: [ADR 0017](docs/decisions/0017-real-world-source-topology.md).
 
-**Infrastructure is created, not handed over.** You may already have an S3 bucket and a Snowflake database and
-would rather just fill in a few variables than run anything as `ACCOUNTADMIN`. I can't know in advance which
-objects and permissions your accounts have, so the setup creates everything it needs from scratch with
-Terraform: one predictable path, torn down again with *Clean up*. This keeps the focus on the data engineering
-parts (the DAG, incremental loading, edge cases). Pointing the pipeline at existing resources instead means
-setting their names in `.env` (`S3_BUCKET`, `AIRFLOW_SF_*`, `INGESTION_STORAGE_INTEGRATION`) and giving Airflow's
-role usage on the warehouse, database and integration plus the right to create tables, views, file formats and
-stages in its schema.
+**Infrastructure is created, not handed over.** The brief asks for an Airflow stack that starts "with zero
+friction"; I applied that to the whole setup. Your sandbox may already have an S3 bucket, a Snowflake database and
+maybe a storage integration, but I can't know which objects and permissions exist there. Discovering them,
+debugging a missing grant, or building if-else paths to reuse whatever is there would be guesswork outside this
+assignment. So the setup creates everything it needs with Terraform: one predictable path that is known to work,
+and is torn down again with *Clean up*. That keeps the focus on the data engineering (the DAG, incremental
+loading, failure handling). Reusing existing resources is still possible: set their names in `.env`
+(`S3_BUCKET`, `AIRFLOW_SF_*`, `INGESTION_STORAGE_INTEGRATION`) and give Airflow's role usage on the warehouse,
+database and integration, plus the right to create tables, views, file formats and stages in its schema.
 
 ## Design decisions
 
