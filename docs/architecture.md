@@ -8,9 +8,10 @@
         s3://<bucket>/events/dt=YYYY-MM-DD/<random-name>        (dt = landing day, UTC)
                  │                                   │
    (path 1) Airflow: events_copy_into     (path 2, NOT BUILT YET) S3 event ─▶ SQS ─▶ Snowpipe
-     ensure DDL → LIST dt= (skip if empty) →         │
-     COPY INTO (dt prefix, raw lines) →              │
-     checks + LOAD_AUDIT                             │   Airflow: events_snowpipe
+     ensure DDL → LIST dt= (NO_DATA if empty) →      │
+     COPY INTO (dt prefix, SKIP_FILE) →              │
+     checks + LOAD_AUDIT → asset if complete         │   Airflow: events_snowpipe
+     + lookback: late files → late__<day> runs       │
                  │                                   │   (COPY_HISTORY(dt) → load checks)
                  ▼                                   ▼
   ┌───────────── <PREFIX>_GROVER_RAW.OPERATIONAL_EVENTS ─────────────┐

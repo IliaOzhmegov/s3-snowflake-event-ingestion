@@ -40,8 +40,8 @@ everything else that can be checked from your machine.
 
 ## Run it end to end
 
-After installing Task, every step is one [Task](https://taskfile.dev) command (`task --list` shows all; each task is a few readable
-lines in [`Taskfile.yml`](Taskfile.yml) if you prefer to run the commands by hand).
+After installing Task, almost every step is one [Task](https://taskfile.dev) command (`task --list` shows all; each
+task is a few readable lines in [`Taskfile.yml`](Taskfile.yml) if you prefer to run the commands by hand).
 
 ### 1. Install Task
 macOS:
@@ -66,18 +66,14 @@ cd s3-snowflake-event-ingestion
 ```bash
 cp .env.example .env
 ```
-Fill in:
+Open it in any editor (e.g. `vim .env`) and fill in:
 - `AWS_PROFILE` (your AWS SSO profile),
 - `AWS_DEFAULT_REGION` (the region of your Snowflake account),
 - `SNOWFLAKE_ORGANIZATION_NAME`,
 - `SNOWFLAKE_ACCOUNT_NAME` (your account identifier is `<org>-<account>`),
 - `SNOWFLAKE_ADMIN_USER` (your Snowflake login; gets the developer role).
+
 Leave `S3_BUCKET` empty for now; you set it in *Create AWS infrastructure*.
-
-
-```bash
-vim .env # or any other text editor of your liking
-```
 
 Then log in to AWS. Sessions expire, so repeat this whenever a task reports missing or expired credentials:
 ```bash
@@ -152,8 +148,8 @@ task up
 Open http://localhost:8080 (login `airflow` / `airflow`) and **unpause `events_copy_into`**. Catch-up creates one
 run per landing day, by default for the last 3 days (UTC), exactly the days the generator wrote; runs go one at a
 time. Days with files are **loaded and checked**; a day without files is recorded as `NO_DATA` and skipped. To
-backfill further, set `INGESTION_START_DATE=YYYY-MM-DD` in `.env`. To load one day directly:
-`task dag:test -- <YYYY-MM-DD of the next day>`, e.g. `task dag:test -- 2026-12-06` loads landing day `dt=2026-12-05`.
+backfill further, set `INGESTION_START_DATE=YYYY-MM-DD` in `.env`. To (re)load one landing day directly:
+`task dag:reprocess -- YYYY-MM-DD`.
 
 ### 10. Verify
 In a Snowsight worksheet:
@@ -275,7 +271,8 @@ role). Airflow needs **no AWS credentials**: it reaches S3 through Snowflake.
 2. [`pipeline/dags/events_copy_into.py`](pipeline/dags/events_copy_into.py) — the DAG: 6 tasks
 3. [`pipeline/src/ingestion/checks.py`](pipeline/src/ingestion/checks.py) — what fails a run, what warns
 4. [`generator/src/event_generator/generator.py`](generator/src/event_generator/generator.py) — 2–16 KB files by construction
-5. [ADR 0021](docs/decisions/0021-copy-into-pipeline-design.md) and [ADR 0007](docs/decisions/0007-incremental-idempotent-loading.md) — design and edge cases
+5. [ADR 0021](docs/decisions/0021-copy-into-pipeline-design.md), [ADR 0022](docs/decisions/0022-failure-policy-and-late-files.md)
+   and [ADR 0007](docs/decisions/0007-incremental-idempotent-loading.md) — design, failure policy, edge cases
 
 **Status**
 
@@ -284,14 +281,14 @@ role). Airflow needs **no AWS credentials**: it reaches S3 through Snowflake.
 | Mock data generator + Docker image | ✅ built, unit-tested, public on Docker Hub (`task gen:push`): [`iliaozhmegovtech/grover-event-generator`](https://hub.docker.com/r/iliaozhmegovtech/grover-event-generator) (amd64 + arm64) |
 | COPY INTO pipeline (`events_copy_into`) + docker-compose Airflow | ✅ built, unit + integration tests, verified on real S3 + Snowflake (first load, idempotent rerun, corrupt file, late file, empty day) |
 | Infrastructure as code (Terraform: S3, Snowflake, S3 ↔ Snowflake link) | ✅ applied and verified |
-| CI (lint, types, tests, image build) | ✅ configured |
+| CI on every push / PR | ✅ lint, types, **unit tests**, Dockerfile lint, image build + smoke run, Terraform fmt/validate. ⚠️ No cloud tests: integration and end-to-end runs are manual (`task test:integration`, step 11) |
 | Snowpipe auto-ingest path | 📐 designed ([ADR 0004](docs/decisions/0004-two-load-paths.md)), not implemented |
 | Staging / production promotion | 📐 designed ([ADR 0013](docs/decisions/0013-environments-and-promotion.md)) |
 
 **Core vs. extras.** The brief's deliverables are the generator, the DAG, docker-compose, tests and this README.
 Terraform is what the setup steps use to create the S3 bucket, the Snowflake objects and the link between them.
-Everything else — decision records, multi-account AWS, designed-only pieces such as dev clones — is production context I'd expect in a real
-data platform; each piece is explained in one short ADR and can be skipped.
+Everything else — decision records, multi-account AWS, designed-only pieces such as dev clones — is production
+context I'd expect in a real data platform; each piece is explained in one short ADR and can be skipped.
 
 ## Thought process
 
@@ -317,6 +314,7 @@ generator ──▶ s3://<bucket>/events/dt=<landing day>/<random name>        (
                          │  storage integration (read-only IAM role)
 Airflow: events_copy_into, daily at 01:00 UTC, one landing day per run
   resolve_date → ensure_objects → list_landing_files → copy_into → check_and_audit → publish_complete_day
+                              └──▶ find_late_days → reprocess_late_days (late__<day> runs of this DAG)
                          ▼
 GROVER_RAW.OPERATIONAL_EVENTS
   LIFECYCLE_EVENTS_COPY          raw line + parsed VARIANT + file lineage, append-only
@@ -392,7 +390,7 @@ asset). Known failures are not retried daily; they stay in `UNRESOLVED_LOAD_FAIL
 
 **Reprocess a day** after the cause is fixed (e.g. the corrected file is in S3 under the same name):
 ```bash
-task dag:reprocess -- 2026-12-05
+task dag:reprocess -- <YYYY-MM-DD>
 ```
 COPY skips the files already loaded and retries the rest, so only the missing files are loaded; the new
 `LOAD_AUDIT` row shows `PASSED` and the downstream asset fires. Files still waiting for a fix, oldest first:
@@ -463,7 +461,7 @@ Why Python 3.12 + Airflow 3.3.1 and not newer: it is the newest runtime **Amazon
 | [0007](docs/decisions/0007-incremental-idempotent-loading.md) | incremental + idempotent, edge cases | safe reruns/backfills, late files, bad records |
 | [0008](docs/decisions/0008-infrastructure-as-code.md) | Terraform for wiring, SQL for tables | reproducible IAM/integration dance |
 | [0009](docs/decisions/0009-airflow-local-stack.md) | Airflow 3, LocalExecutor, stock image | zero-friction local stack |
-| [0010](docs/decisions/0010-testing-strategy.md) | hermetic unit tests + manual E2E | fast CI without cloud creds |
+| [0010](docs/decisions/0010-testing-strategy.md) | hermetic unit tests in CI; integration + E2E run locally | fast CI without cloud creds |
 | [0011](docs/decisions/0011-runtime-versions-match-mwaa.md) | Python 3.12 + Airflow 3.3.1 | what we test is what MWAA runs |
 | [0012](docs/decisions/0012-task-runner-taskfile.md) | Taskfile | readable YAML, same commands locally and in CI |
 | [0013](docs/decisions/0013-environments-and-promotion.md) | ci / dev / staging / prod, trunk-based | shared Airflow runtime needs a release gate |
@@ -481,7 +479,7 @@ Why Python 3.12 + Airflow 3.3.1 and not newer: it is the newest runtime **Amazon
 
 | Env | Status | What |
 |---|---|---|
-| ci | implemented | GitHub Actions: lint, types, hermetic unit tests, image build |
+| ci | implemented | GitHub Actions: lint, types, hermetic unit tests, image build; no cloud tests yet |
 | dev | implemented | docker-compose Airflow writing to `GROVER_RAW`; personal zero-copy clones designed ([ADR 0018](docs/decisions/0018-dev-databases-zero-copy-clones.md)) |
 | staging | designed | every merge to `main` deploys here → DAG import in the MWAA-equivalent image, E2E run, load checks |
 | production | designed | same commit promoted after the staging gate + manual approval → DAGs synced to MWAA, Terraform per env |
@@ -493,7 +491,8 @@ break every DAG, not just the one being edited. Details: [ADR 0013](docs/decisio
 
 ```bash
 task setup              # uv sync --all-packages + pre-commit install
-task check              # ruff, sqlfluff, mypy, pytest (exactly what CI runs)
+task check              # ruff, sqlfluff, mypy, unit tests (the Python part of CI)
+task test:integration   # real S3 + Snowflake (needs the setup steps; not in CI)
 task test -- -k naming  # pass pytest args after --
 task --list             # everything else (gen:build, up, dag:test, tf:validate, ...)
 ```
