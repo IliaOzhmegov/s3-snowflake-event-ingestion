@@ -175,6 +175,50 @@ SELECT * FROM GROVER_RAW.OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_LOAD_ERRORS LIMIT 2
 **Idempotency check:** rerun any day (clear its tasks in the UI). The new audit row shows
 `FILES_LOADED_THIS_RUN = 0` and the table's row count does not change.
 
+### 11. Extended verification (optional)
+Checks from cheapest to most end-to-end. `D` is today (UTC); the generator wrote `D-3`, `D-2` and `D-1`.
+
+| Check | Runs where | Needs |
+|---|---|---|
+| 1. Code: lint, types, unit tests | your machine | nothing in the cloud |
+| 2. Integration tests | your machine against real S3 + Snowflake | steps 5–7 |
+| 3–5. Pipeline behaviour | Airflow container (terminal) + Snowsight (SQL) | steps 5–9 |
+| 6. Nothing left open | Snowsight | steps 5–9 |
+
+1. **Code** (terminal; needs [uv](https://docs.astral.sh/uv/)):
+   ```bash
+   task setup && task check
+   ```
+2. **Real cloud** (terminal; writes a few test files under `dt=2000-01-01/` and deletes them afterwards): one
+   corrupt file among good ones is skipped whole, a malformed line is kept, a re-delivered file loads alone,
+   the audit `MERGE` stays one row per run.
+   ```bash
+   task test:integration        # expect 2 passed
+   ```
+3. **First catch-up** (Snowsight): exactly 3 rows (`D-3`…`D-1`), each with `FILES_LISTED = FILES_IN_TABLE`,
+   `FAILED_FILES = 0`, `IS_COMPLETE = TRUE`, `PASSED` or `WARNING`; Airflow → Assets shows 3 events.
+   ```sql
+   USE ROLE GROVER_RAW_DEVELOPER;
+   SELECT LANDING_DATE, STATUS, FILES_LISTED, FILES_IN_TABLE, FAILED_FILES, IS_COMPLETE
+   FROM GROVER_RAW.OPERATIONAL_EVENTS.LOAD_AUDIT ORDER BY LANDING_DATE;
+   ```
+4. **Rerun is a no-op** (terminal, then the query above): the new row for that day shows
+   `FILES_LOADED_THIS_RUN = 0`.
+   ```bash
+   task dag:reprocess -- <D-2>
+   ```
+5. **Late file and empty day in one go** (terminal): add one file to `D-1`, then process today, which has no
+   files. Today gets a `NO_DATA` row; its lookback finds the new file and triggers a `late__<D-1>__…` run, whose
+   row shows `FILES_LISTED` one higher and `FILES_LOADED_THIS_RUN = 1`.
+   ```bash
+   task gen:run -- --days 1 --end-date <D-1> --files-per-day-min 1 --files-per-day-max 1
+   task dag:reprocess -- <D>
+   ```
+6. **Nothing left open** (Snowsight): expect 0 rows.
+   ```sql
+   SELECT * FROM GROVER_RAW.OPERATIONAL_EVENTS.UNRESOLVED_LOAD_FAILURES;
+   ```
+
 ## Clean up
 
 Tear down in reverse order. Each `*:destroy` task asks you to type `yes`. Run them from the same folder you set up
