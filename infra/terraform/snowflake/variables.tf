@@ -22,7 +22,7 @@ variable "private_key_path" {
 }
 
 variable "developer_users" {
-  description = "Human users granted the developer role (owners of zero-copy dev clones)."
+  description = "Human users granted the developer role (reads GROVER_RAW; see ADR 0018 for dev clones)."
   type        = list(string)
   default     = []
 }
@@ -32,7 +32,7 @@ variable "name_prefix" {
   description = <<-EOT
     Environment prefix for every object name (ADR 0016). Production: "" -> GROVER_RAW.
     Shared non-prod environments: e.g. STAGING -> STAGING_GROVER_RAW.
-    Personal dev databases are zero-copy clones, not Terraform environments (ADR 0018).
+    Personal dev databases would be zero-copy clones, not Terraform environments (ADR 0018, designed).
   EOT
   type        = string
 

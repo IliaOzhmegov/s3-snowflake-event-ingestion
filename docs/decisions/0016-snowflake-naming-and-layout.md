@@ -46,8 +46,8 @@ All account-level objects carry one prefix: none in production, `STAGING` for st
 | staging | `STAGING_GROVER_RAW` | `STAGING_GROVER_INGEST_WH` | `STAGING_GROVER_RAW_LOADER` / `_READER` | `STAGING_GROVER_AIRFLOW_SVC` |
 | developer (clone) | `DEV_IO_GROVER_RAW` | shares `GROVER_INGEST_WH` | `GROVER_RAW_DEVELOPER` (owner) | — |
 
-For this assessment we deploy **`GROVER_RAW`** (production-shaped; the local Airflow writes here for the demo)
-and a **dedicated developer database `DEV_IO_GROVER_RAW`**, a zero-copy clone of it (0018).
+For this assessment we deploy **`GROVER_RAW`** (production-shaped; the local Airflow writes here for the demo);
+personal developer databases such as `DEV_IO_GROVER_RAW` are zero-copy clones of it, designed in 0018.
 Database/schema/table names are fixed by this convention; only the prefix varies.
 
 ### 4. Access model

@@ -237,8 +237,8 @@ role). Airflow needs **no AWS credentials**: it reaches S3 through Snowflake.
 
 | | Status |
 |---|---|
-| Mock data generator + Docker image | ✅ built, 36 tests, public on Docker Hub: [`iliaozhmegovtech/grover-event-generator`](https://hub.docker.com/r/iliaozhmegovtech/grover-event-generator) (amd64 + arm64) |
-| COPY INTO pipeline (`events_copy_into`) + docker-compose Airflow | ✅ built, 35 tests, verified on real S3 + Snowflake (first load + idempotent rerun) |
+| Mock data generator + Docker image | ✅ built, unit-tested, public on Docker Hub (`task gen:push`): [`iliaozhmegovtech/grover-event-generator`](https://hub.docker.com/r/iliaozhmegovtech/grover-event-generator) (amd64 + arm64) |
+| COPY INTO pipeline (`events_copy_into`) + docker-compose Airflow | ✅ built, unit + integration tests, verified on real S3 + Snowflake (first load, idempotent rerun, corrupt file, late file, empty day) |
 | Infrastructure as code (Terraform: S3, Snowflake, S3 ↔ Snowflake link) | ✅ applied and verified |
 | CI (lint, types, tests, image build) | ✅ configured |
 | Snowpipe auto-ingest path | 📐 designed ([ADR 0004](docs/decisions/0004-two-load-paths.md)), not implemented |
@@ -246,7 +246,7 @@ role). Airflow needs **no AWS credentials**: it reaches S3 through Snowflake.
 
 **Core vs. extras.** The brief's deliverables are the generator, the DAG, docker-compose, tests and this README.
 Terraform is what the setup steps use to create the S3 bucket, the Snowflake objects and the link between them.
-Everything else — decision records, dev clones, multi-account AWS — is production context I'd expect in a real
+Everything else — decision records, multi-account AWS, designed-only pieces such as dev clones — is production context I'd expect in a real
 data platform; each piece is explained in one short ADR and can be skipped.
 
 ## Thought process
@@ -426,7 +426,7 @@ Why Python 3.12 + Airflow 3.3.1 and not newer: it is the newest runtime **Amazon
 | [0015](docs/decisions/0015-generator-design.md) | generator: size-by-construction, seeded, multi-arch image | 2–16 KB guaranteed, reproducible, runs anywhere |
 | [0016](docs/decisions/0016-snowflake-naming-and-layout.md) | `<PREFIX>_GROVER_RAW.OPERATIONAL_EVENTS`, pipeline stops at raw | schema = source; business logic belongs in dbt |
 | [0017](docs/decisions/0017-real-world-source-topology.md) | **real life: events come from separate systems** | per-source schemas, mechanisms and owners |
-| [0018](docs/decisions/0018-dev-databases-zero-copy-clones.md) | dev DB `DEV_IO_GROVER_RAW` as zero-copy clone | realistic dev data in seconds, no storage cost |
+| [0018](docs/decisions/0018-dev-databases-zero-copy-clones.md) | *(designed)* dev DB `DEV_IO_GROVER_RAW` as zero-copy clone | realistic dev data in seconds, no storage cost |
 | [0019](docs/decisions/0019-snowflake-automation-auth.md) | key-pair service users for Terraform and Airflow | non-interactive, MFA-safe |
 | [0020](docs/decisions/0020-aws-landing-and-snowflake-link.md) | hardened bucket, read-only IAM role + storage integration | least privilege, no AWS keys in Airflow |
 | [0021](docs/decisions/0021-copy-into-pipeline-design.md) | raw lines + `TRY_PARSE_JSON`, one landing day per run, audited checks | nothing dropped, idempotent reruns, observable |
@@ -437,7 +437,7 @@ Why Python 3.12 + Airflow 3.3.1 and not newer: it is the newest runtime **Amazon
 | Env | Status | What |
 |---|---|---|
 | ci | implemented | GitHub Actions: lint, types, hermetic unit tests, image build |
-| dev | implemented | docker-compose Airflow; Snowflake dev DB `DEV_IO_GROVER_RAW` = zero-copy clone of `GROVER_RAW` (`task sf:clone`) |
+| dev | implemented | docker-compose Airflow writing to `GROVER_RAW`; personal zero-copy clones designed ([ADR 0018](docs/decisions/0018-dev-databases-zero-copy-clones.md)) |
 | staging | designed | every merge to `main` deploys here → DAG import in the MWAA-equivalent image, E2E run, load checks |
 | production | designed | same commit promoted after the staging gate + manual approval → DAGs synced to MWAA, Terraform per env |
 

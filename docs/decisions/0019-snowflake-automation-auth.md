@@ -20,7 +20,7 @@ Option 3, for both automation identities:
 
 | User (`TYPE = SERVICE`) | Used by | Roles | Created by |
 |---|---|---|---|
-| `TERRAFORM_SVC` | Terraform, `task sf:clone` | `SYSADMIN`, `SECURITYADMIN` | one-time bootstrap SQL by a human ACCOUNTADMIN (`task sf:bootstrap-sql`) |
+| `TERRAFORM_SVC` | Terraform (and dev clones, ADR 0018, designed) | `SYSADMIN`, `SECURITYADMIN` | one-time bootstrap SQL by a human ACCOUNTADMIN (`task sf:bootstrap-sql`) |
 | `GROVER_AIRFLOW_SVC` | Airflow | `GROVER_RAW_LOADER` | Terraform |
 
 - Keys: RSA 2048, generated locally by `task sf:keygen` into `.secrets/` (git-ignored, `chmod 600`); only public

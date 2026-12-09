@@ -19,7 +19,7 @@ tens of 2–16 KB files per day for the last 3 days, one distinguishable locatio
 | Config | Every flag has an env var; `.env` works with `--env-file` | zero-friction `docker run` |
 | Failure UX | Bucket check before writing; exit code 1 with a hint on S3/credential errors, 2 on bad args | reviewers see *why* it failed, nothing half-written on bad credentials |
 | Image | uv multi-stage build from the workspace lockfile, `python:3.12-slim`, non-root uid 10001, **multi-arch (amd64 + arm64)** | same pinned deps as tests; works on Intel CI hosts and Apple Silicon laptops |
-| Publishing | GitHub Actions on tag `generator-v*` (or manual) → Docker Hub, plus `task gen:push` | reproducible releases, no hand-built images |
+| Publishing | `task gen:push`: one multi-arch (amd64 + arm64) build pushed to Docker Hub, tagged `latest` and the package version; CI builds the image on every push | one command, same build every time; a tag-triggered release workflow is the production next step |
 
 ## Consequences
 - File count per day is a *target* drawn from the range; leftovers rarely add one extra file.

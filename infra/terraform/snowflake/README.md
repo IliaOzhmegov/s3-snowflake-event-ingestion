@@ -1,6 +1,6 @@
 # Snowflake — account-level objects and access
 
-`envs/prod.tfvars` deploys the production-shaped raw database (ADR 0016, 0018):
+`envs/prod.tfvars` deploys the production-shaped raw database (ADR 0016):
 
 | Object | Name |
 |---|---|
@@ -9,10 +9,9 @@
 | Warehouse (XSMALL, auto-suspend 60 s) | `GROVER_INGEST_WH` |
 | Roles (→ SYSADMIN) | `GROVER_RAW_LOADER` (Airflow), `GROVER_RAW_READER` (dbt/analysts) |
 | Service user (key pair, no password) | `GROVER_AIRFLOW_SVC` |
-| Developer role (→ SYSADMIN, → you) | `GROVER_RAW_DEVELOPER` — owns developer clones such as `DEV_IO_GROVER_RAW` |
+| Developer role (→ SYSADMIN, → you) | `GROVER_RAW_DEVELOPER` — reads `GROVER_RAW` (via the reader role); would own developer clones (ADR 0018, designed) |
 
-Not managed here: tables, file format, stage, pipe (pipeline SQL, ADR 0008) and the developer clone
-(`task sf:clone`, ADR 0018).
+Not managed here: tables, file format, stage, pipe (pipeline SQL, ADR 0008).
 
 ## Deploy from a laptop
 
@@ -23,10 +22,8 @@ In `.env`: `SNOWFLAKE_ORGANIZATION_NAME`, `SNOWFLAKE_ACCOUNT_NAME`, `SNOWFLAKE_A
 task sf:bootstrap-sql        # once: prints SQL -> run it as ACCOUNTADMIN in a Snowsight worksheet
 task sf:plan                 # review
 task sf:apply                # applies exactly the reviewed plan
-task sf:clone PREFIX=DEV_IO  # DEV_IO_GROVER_RAW = zero-copy clone of GROVER_RAW (rerun to refresh)
 ```
 
 Snowsight = Snowflake's web UI (https://app.snowflake.com). New worksheet: **+** (top left) → **SQL Worksheet**.
 
-Teardown: `DROP DATABASE DEV_IO_GROVER_RAW;` then
-`terraform -chdir=infra/terraform/snowflake destroy -var-file=envs/prod.tfvars`.
+Teardown: `task sf:destroy` (see the main README, *Clean up*).

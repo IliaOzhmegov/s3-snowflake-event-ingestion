@@ -36,7 +36,7 @@ Task runner is [Taskfile](https://taskfile.dev) (`Taskfile.yml`); CI calls the s
 - The pipeline stops at the raw layer (append-only, VARIANT + lineage). No business logic or dedup in
   ingestion — that's dbt (ADR 0016).
 - Snowflake naming: `<PREFIX>_GROVER_RAW.<SOURCE>.<TABLE>`. Demo deploys production-shaped `GROVER_RAW`
-  (Airflow writes here); personal dev DB `DEV_IO_GROVER_RAW` is a zero-copy clone via `task sf:clone` (ADR 0018). Schemas = source, never ingestion mechanism.
+  (Airflow writes here); personal dev clones (`DEV_IO_GROVER_RAW`) are designed in ADR 0018, not implemented. Schemas = source, never ingestion mechanism.
   This assessment's feed is `OPERATIONAL_EVENTS`; real-world per-source layout is ADR 0017.
 - UTC everywhere (partitions, timestamps, Airflow schedules).
 - No secrets in the repo: config via env vars / `.env` (see `.env.example`); Airflow connections via

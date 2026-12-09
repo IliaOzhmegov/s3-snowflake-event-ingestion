@@ -271,7 +271,7 @@ tasks:
     cmds: ['{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars']
 
   sf:destroy:
-    desc: Destroy GROVER_RAW and its roles/users/warehouse (drop dev clones first). Asks for confirmation.
+    desc: Destroy GROVER_RAW and its roles/users/warehouse. Asks for confirmation.
     dir: '{{.TF_DIR}}/snowflake'
     env:
       TF_VAR_organization_name: '{{.SNOWFLAKE_ORGANIZATION_NAME}}'
@@ -322,14 +322,6 @@ tasks:
     cmds:
       - task: aws:empty
       - '{{.TF_CLEAN_ENV}} terraform destroy -var-file=envs/prod.tfvars'
-
-  sf:clone:
-    desc: Create/refresh a zero-copy dev clone, e.g. `task sf:clone PREFIX=DEV_IO` -> DEV_IO_GROVER_RAW
-    vars:
-      PREFIX: '{{.PREFIX | default "DEV_IO"}}'
-      SOURCE: '{{.SOURCE | default "GROVER_RAW"}}'
-    cmds:
-      - uv run python infra/scripts/clone_database.py --source {{.SOURCE}} --prefix {{.PREFIX}}
 
   tf:fmt:
     desc: terraform fmt (check with CHECK=1)

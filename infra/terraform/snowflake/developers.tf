@@ -1,5 +1,5 @@
-# Developer role owning personal zero-copy clones of the raw database (ADR 0018).
-# Terraform owns the *role*; clone databases are disposable and created by `task sf:clone`.
+# Developer role: reads GROVER_RAW through the reader role (README "Verify"). It is also the intended owner of
+# personal zero-copy clones (ADR 0018, designed, not implemented).
 
 resource "snowflake_account_role" "developer" {
   provider = snowflake.securityadmin
