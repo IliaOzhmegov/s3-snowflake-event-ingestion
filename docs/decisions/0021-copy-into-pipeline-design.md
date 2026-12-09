@@ -57,7 +57,7 @@ Every skipped file and Snowflake's error go to `LOAD_AUDIT.MISSING_FILES`. A con
 succeeds with `WARNING` and a Slack notification; above it the run fails (no retries: it needs remediation) with
 an alert, and a day where every file failed is a critical alert. Completeness gates downstream separately: only
 `publish_complete_day` emits the asset, and it is skipped while any file is missing, so a tolerated failure
-never reaches dbt as a complete day. After re-delivery, `task dag:reprocess` loads only the missing files.
+is never signalled as a complete day (what downstream does with that signal is its own responsibility). After re-delivery, `task dag:reprocess` loads only the missing files.
 One notification per run (the checks' level; task failures after the last retry via `on_failure_callback`),
 which also reports the unresolved backlog from earlier days (view `UNRESOLVED_LOAD_FAILURES`). Access errors (insufficient privileges, object not authorized, S3 access denied)
 fail fast with a hint instead of burning retries; everything else is retried (`ingestion.errors`).

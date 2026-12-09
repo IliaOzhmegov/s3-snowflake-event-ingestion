@@ -57,8 +57,8 @@ PIPELINE = "events_copy_into"
 TASK_TIMEOUT = pendulum.duration(minutes=10)
 STATEMENT_TIMEOUT_SECONDS = 9 * 60
 
-# Emitted only for a complete day (every listed file loaded, checks not failed): downstream DAGs
-# (e.g. dbt) scheduled on this asset never see a partial day. The event's extra carries the status.
+# Emitted only for a day that passed the completeness checks (every listed file loaded, checks not
+# failed); the event's extra carries the status. How downstream uses it is up to downstream.
 RAW_EVENTS_COMPLETE = Asset("grover_raw.operational_events.lifecycle_events_copy")
 # A final failure of these tasks leaves the day unchecked: record it in LOAD_AUDIT as well.
 _DAY_PATH_TASKS = {"ensure_objects", "list_landing_files", "copy_into", "check_and_audit"}
@@ -308,7 +308,7 @@ def events_copy_into() -> None:
 
     @task(outlets=[RAW_EVENTS_COMPLETE])
     def publish_complete_day(landing_date: str, outcome: dict) -> None:
-        """Emit the asset only for a complete day: downstream (e.g. dbt) never sees a partial day.
+        """Emit the asset only for a day that passed the completeness checks: a downstream signal.
 
         A day with tolerated failed files passes its checks (WARNING) but is not complete; this
         task is then skipped, so the run still succeeds without triggering downstream. The event's

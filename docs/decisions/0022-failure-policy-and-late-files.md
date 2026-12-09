@@ -37,10 +37,12 @@ The malformed-line rate (`INGESTION_MAX_MALFORMED_RATE`, 5 %) is a separate chec
 points to be set from the completeness SLA. Byte-weighted rates (`FAILED_BYTES`, `FAILED_BYTE_RATE`) are recorded
 too.
 
-### 3. Completeness gates downstream, not the run state
+### 3. Completeness is signalled to downstream, not the run state
 A tolerated failure keeps the run green, so a green run does not mean "complete". Only the last task,
-`publish_complete_day`, emits the Airflow asset, and only when every file is loaded; its event `extra` carries the
-status (PASSED/WARNING) and counts. SQL consumers use `LOAD_AUDIT.IS_COMPLETE`.
+`publish_complete_day`, emits the Airflow asset, and only for a day that passed the completeness checks; its event
+`extra` carries the status (PASSED/WARNING) and counts. SQL consumers can use `LOAD_AUDIT.IS_COMPLETE`. The raw
+table still holds the rows of incomplete days: actually keeping consumers away from them (scheduling on the asset,
+filtering on `IS_COMPLETE`) is the downstream implementation's responsibility, outside this pipeline.
 
 ### 4. Late files: lookback that reuses the normal path
 Each run looks at the previous `INGESTION_LOOKBACK_DAYS` (2) days **that already have an audit row** (so catch-up

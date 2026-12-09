@@ -13,8 +13,8 @@ small operational event files from AWS S3 into Snowflake, orchestrated by Apache
 - **Nothing lost, nothing partial:** every line is stored raw (`TRY_PARSE_JSON`, malformed JSON kept); a file loads
   completely or not at all (`ON_ERROR = SKIP_FILE`); late files are picked up by a lookback.
 - **Every day explained:** each run reconciles S3 against the table and writes one `LOAD_AUDIT` row
-  (`PASSED` / `WARNING` / `FAILED` / `NO_DATA`); a configurable failed-file threshold decides pass/fail; only
-  complete days are published to downstream (dbt).
+  (`PASSED` / `WARNING` / `FAILED` / `NO_DATA`); a configurable failed-file threshold decides pass/fail; an asset
+  event is emitted only for a day that passed the completeness checks.
 - **Start reading at:** [`copy_into.sql`](pipeline/sql/load/copy_into.sql),
   [`events_copy_into.py`](pipeline/dags/events_copy_into.py), [`checks.py`](pipeline/src/ingestion/checks.py),
   then [Failures and recovery](#failures-and-recovery) and [ADR 0022](docs/decisions/0022-failure-policy-and-late-files.md).
@@ -58,7 +58,7 @@ Other options (apt, snap, npm, Windows): [taskfile.dev/installation](https://tas
 
 ### 2. Clone
 ```bash
-git clone git@github.com:IliaOzhmegov/s3-snowflake-event-ingestion.git
+git clone https://github.com/IliaOzhmegov/s3-snowflake-event-ingestion.git
 cd s3-snowflake-event-ingestion
 ```
 
@@ -168,8 +168,9 @@ FROM GROVER_RAW.OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_COPY GROUP BY 1, 2 ORDER BY 
 -- Malformed lines with their source file and line number
 SELECT * FROM GROVER_RAW.OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_LOAD_ERRORS LIMIT 20;
 ```
-**Idempotency check:** rerun any day (clear its tasks in the UI). The new audit row shows
-`FILES_LOADED_THIS_RUN = 0` and the table's row count does not change.
+**Idempotency check:** rerun any day with `task dag:reprocess -- YYYY-MM-DD`. That is a new run, so it adds a new
+audit row: it shows `FILES_LOADED_THIS_RUN = 0` and the table's row count does not change. (Clearing tasks of an
+existing run in the UI reruns the *same* run: its audit row is updated, not duplicated.)
 
 ### 11. Extended verification (optional)
 Checks from cheapest to most end-to-end. `D` is today (UTC); the generator wrote `D-3`, `D-2` and `D-1`.
@@ -268,7 +269,7 @@ role). Airflow needs **no AWS credentials**: it reaches S3 through Snowflake.
 
 **Read these first (≈ 10 minutes)**
 1. [`pipeline/sql/load/copy_into.sql`](pipeline/sql/load/copy_into.sql) — the incremental load itself
-2. [`pipeline/dags/events_copy_into.py`](pipeline/dags/events_copy_into.py) — the DAG: 6 tasks
+2. [`pipeline/dags/events_copy_into.py`](pipeline/dags/events_copy_into.py) — the DAG: six primary ingestion tasks plus two late-file recovery tasks
 3. [`pipeline/src/ingestion/checks.py`](pipeline/src/ingestion/checks.py) — what fails a run, what warns
 4. [`generator/src/event_generator/generator.py`](generator/src/event_generator/generator.py) — 2–16 KB files by construction
 5. [ADR 0021](docs/decisions/0021-copy-into-pipeline-design.md), [ADR 0022](docs/decisions/0022-failure-policy-and-late-files.md)
@@ -338,7 +339,7 @@ flowchart LR
 
     s3 -->|"read-only IAM role"| sf
     airflow -->|"LIST · COPY INTO · MERGE audit"| sf
-    sf -.->|"complete days only (asset event)"| dbt["dbt (out of scope)<br/>dedup, typing, business rules"]
+    sf -.->|"asset event: day passed completeness checks"| dbt["dbt (out of scope)<br/>dedup, typing, business rules"]
 ```
 
 **Edge cases**
@@ -359,13 +360,15 @@ flowchart LR
 ## Failures and recovery
 
 Policy: **file-level atomicity** (a file loads completely or not at all), **batch-level reconciliation** (every
-file listed in S3 must be in the raw table; every failure is recorded) and **completeness-gated downstream**:
-`publish_complete_day` emits the Airflow asset `grover_raw.operational_events.lifecycle_events_copy` only when
-every file of the day is loaded, so a dbt DAG scheduled on it never sees a partial day. Loaded files are always
-kept. A small share of failed files is tolerated (the run stays green and notifies); above it the run fails.
+file listed in S3 must be in the raw table; every failure is recorded) and a **completeness signal for
+downstream**: `publish_complete_day` emits the Airflow asset `grover_raw.operational_events.lifecycle_events_copy`
+only for a day that passed the completeness checks. The raw table itself also holds the rows of incomplete days;
+keeping SQL consumers away from them (e.g. dbt filtering on `LOAD_AUDIT.IS_COMPLETE`, or scheduling on the asset)
+is up to the downstream implementation, outside this pipeline. Loaded files are always kept. A small share of failed files is tolerated (the run stays green and notifies); above it the run fails.
 
 **A green Airflow run does not mean the day is 100 % complete.** Use one of these instead:
-- the asset event (only complete days; its `extra` says `PASSED` or `WARNING` plus file and row counts),
+- the asset event (emitted only for days that passed the completeness checks; its `extra` says `PASSED` or
+  `WARNING` plus file and row counts),
 - `LOAD_AUDIT.IS_COMPLETE` of the day's latest row (for SQL consumers such as dbt),
 - `UNRESOLVED_LOAD_FAILURES` for what is still missing.
 
@@ -489,7 +492,7 @@ Why Python 3.12 + Airflow 3.3.1 and not newer: it is the newest runtime **Amazon
 | [0019](docs/decisions/0019-snowflake-automation-auth.md) | key-pair service users for Terraform and Airflow | non-interactive, MFA-safe |
 | [0020](docs/decisions/0020-aws-landing-and-snowflake-link.md) | hardened bucket, read-only IAM role + storage integration | least privilege, no AWS keys in Airflow |
 | [0021](docs/decisions/0021-copy-into-pipeline-design.md) | raw lines + `TRY_PARSE_JSON`, one landing day per run, audited checks | nothing dropped, idempotent reruns, observable |
-| [0022](docs/decisions/0022-failure-policy-and-late-files.md) | `SKIP_FILE`, failed-file threshold, `NO_DATA`, lookback via self-trigger, `MERGE` audit | correct, recoverable, no partial days downstream |
+| [0022](docs/decisions/0022-failure-policy-and-late-files.md) | `SKIP_FILE`, failed-file threshold, `NO_DATA`, lookback via self-trigger, `MERGE` audit | correct, recoverable, completeness signal for downstream |
 
 ## Environments & release flow
 
