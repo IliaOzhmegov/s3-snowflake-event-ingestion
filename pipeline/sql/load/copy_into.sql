@@ -1,6 +1,9 @@
 -- Incremental by construction: only the run's landing-day prefix is read, and Snowflake's
 -- load metadata skips files this table already loaded (safe retries/reruns, no full scan,
 -- no overwrite).
+-- File-level atomicity: a file Snowflake cannot read (e.g. invalid UTF-8) is skipped whole and
+-- marked LOAD_FAILED, so the next COPY retries it; the day's other files still load. Malformed
+-- JSON is not an error here: TRY_PARSE_JSON keeps such lines with PAYLOAD = NULL (ADR 0021).
 COPY INTO LIFECYCLE_EVENTS_COPY (
     RAW_LINE,
     PAYLOAD,
@@ -24,4 +27,4 @@ FROM (
     FROM @EVENTS_STAGE/dt={{ landing_date }}/
 )
 FILE_FORMAT = (FORMAT_NAME = 'NDJSON_LINES')
-ON_ERROR = CONTINUE;
+ON_ERROR = SKIP_FILE;

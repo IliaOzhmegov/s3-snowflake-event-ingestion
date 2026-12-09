@@ -22,6 +22,17 @@ rows_total = 100
 rows_malformed = 1
 duplicate_events = 2
 late_events = 3
+missing_files = []
+failed_files = 0
+failed_file_rate = 0.0
+unresolved_failed_files = 0
+oldest_unresolved_failure_at =
+notify_level = NONE
+failed_bytes = 0
+failed_byte_rate = 0.0
+is_complete = TRUE
+copy_query_id = 01b2c3d4-0000-0000-0000-000000000000
+from_date = 2026-11-29
 
 [sqlfluff:indentation]
 tab_space_size = 4

@@ -56,6 +56,10 @@ tasks:
     desc: Unit tests (hermetic, no cloud access)
     cmds: ['uv run pytest --cov=event_generator --cov=ingestion {{.CLI_ARGS}}']
 
+  test:integration:
+    desc: Integration tests against your real S3 + Snowflake (needs the setup steps and .env)
+    cmds: ['uv run pytest -m integration pipeline/tests/integration -v {{.CLI_ARGS}}']
+
   check:
     desc: Everything CI runs
     cmds:
@@ -111,6 +115,19 @@ tasks:
   dag:test:
     desc: 'Run events_copy_into once in-process, e.g. `task dag:test -- 2026-12-05` (processes the previous day)'
     cmds: ['docker compose exec airflow-scheduler airflow dags test events_copy_into {{.CLI_ARGS}}']
+
+  dag:reprocess:
+    desc: 'Reprocess one landing day after remediation, e.g. `task dag:reprocess -- 2026-12-05` (loads only files not loaded yet)'
+    preconditions:
+      - sh: echo "{{.CLI_ARGS}}" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        msg: 'pass the landing day: task dag:reprocess -- YYYY-MM-DD'
+    silent: true
+    cmds:
+      - |
+        RUN_ID="reprocess__{{.CLI_ARGS}}__$(date -u +%Y%m%dT%H%M%SZ)"
+        docker compose exec airflow-scheduler airflow dags trigger events_copy_into \
+          --run-id "$RUN_ID" --conf '{"landing_date": "{{.CLI_ARGS}}"}' > /dev/null
+        echo "Queued $RUN_ID for dt={{.CLI_ARGS}}: http://localhost:8080/dags/events_copy_into"
 
   down:
     desc: 'Stop the Airflow stack (`task down -- -v` also deletes its local data: metadata database, logs)'

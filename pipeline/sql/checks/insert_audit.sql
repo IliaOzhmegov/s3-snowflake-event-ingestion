@@ -1,30 +1,106 @@
-INSERT INTO
-    LOAD_AUDIT (
-        PIPELINE,
-        LANDING_DATE,
-        AIRFLOW_RUN_ID,
-        FILES_LISTED,
-        FILES_LOADED_THIS_RUN,
-        FILES_IN_TABLE,
-        FILES_OUT_OF_SIZE_BOUNDS,
-        ROWS_TOTAL,
-        ROWS_MALFORMED,
-        DUPLICATE_EVENTS,
-        LATE_EVENTS,
-        STATUS,
-        MESSAGES
-    )
-SELECT
-    '{{ pipeline }}',
-    '{{ landing_date }}'::DATE,
-    '{{ run_id }}',
-    {{ files_listed }},
-    {{ files_loaded_this_run }},
-    {{ files_in_table }},
-    {{ files_out_of_size_bounds }},
-    {{ rows_total }},
-    {{ rows_malformed }},
-    {{ duplicate_events }},
-    {{ late_events }},
-    '{{ status }}',
-    '{{ messages }}';
+-- One audit row per (pipeline, landing day, Airflow run): a task retry updates the run's row
+-- instead of adding a second one, so the audit stays retry-safe.
+MERGE INTO LOAD_AUDIT AS T
+USING (
+    SELECT
+        '{{ pipeline }}' AS PIPELINE,
+        '{{ landing_date }}'::DATE AS LANDING_DATE,
+        '{{ run_id }}' AS AIRFLOW_RUN_ID,
+        {{ files_listed }} AS FILES_LISTED,
+        {{ files_loaded_this_run }} AS FILES_LOADED_THIS_RUN,
+        {{ files_in_table }} AS FILES_IN_TABLE,
+        {{ files_out_of_size_bounds }} AS FILES_OUT_OF_SIZE_BOUNDS,
+        {{ rows_total }} AS ROWS_TOTAL,
+        {{ rows_malformed }} AS ROWS_MALFORMED,
+        {{ duplicate_events }} AS DUPLICATE_EVENTS,
+        {{ late_events }} AS LATE_EVENTS,
+        '{{ status }}' AS STATUS,
+        '{{ messages }}' AS MESSAGES,
+        PARSE_JSON('{{ missing_files }}')::ARRAY AS MISSING_FILES,
+        {{ failed_files }} AS FAILED_FILES,
+        '{{ failed_file_rate }}'::FLOAT AS FAILED_FILE_RATE,
+        {{ unresolved_failed_files }} AS UNRESOLVED_FAILED_FILES,
+        TRY_TO_TIMESTAMP_LTZ('{{ oldest_unresolved_failure_at }}')
+            AS OLDEST_UNRESOLVED_FAILURE_AT,
+        '{{ notify_level }}' AS NOTIFY_LEVEL,
+        {{ failed_bytes }} AS FAILED_BYTES,
+        '{{ failed_byte_rate }}'::FLOAT AS FAILED_BYTE_RATE,
+        '{{ is_complete }}'::BOOLEAN AS IS_COMPLETE,
+        NULLIF('{{ copy_query_id }}', '') AS COPY_QUERY_ID
+) AS S
+    ON
+        T.PIPELINE = S.PIPELINE
+        AND T.LANDING_DATE = S.LANDING_DATE
+        AND T.AIRFLOW_RUN_ID = S.AIRFLOW_RUN_ID
+WHEN MATCHED THEN
+    UPDATE SET
+        FILES_LISTED = S.FILES_LISTED,
+        FILES_LOADED_THIS_RUN = S.FILES_LOADED_THIS_RUN,
+        FILES_IN_TABLE = S.FILES_IN_TABLE,
+        FILES_OUT_OF_SIZE_BOUNDS = S.FILES_OUT_OF_SIZE_BOUNDS,
+        ROWS_TOTAL = S.ROWS_TOTAL,
+        ROWS_MALFORMED = S.ROWS_MALFORMED,
+        DUPLICATE_EVENTS = S.DUPLICATE_EVENTS,
+        LATE_EVENTS = S.LATE_EVENTS,
+        STATUS = S.STATUS,
+        MESSAGES = S.MESSAGES,
+        MISSING_FILES = S.MISSING_FILES,
+        CHECKED_AT = CURRENT_TIMESTAMP(),
+        FAILED_FILES = S.FAILED_FILES,
+        FAILED_FILE_RATE = S.FAILED_FILE_RATE,
+        UNRESOLVED_FAILED_FILES = S.UNRESOLVED_FAILED_FILES,
+        OLDEST_UNRESOLVED_FAILURE_AT = S.OLDEST_UNRESOLVED_FAILURE_AT,
+        NOTIFY_LEVEL = S.NOTIFY_LEVEL,
+        FAILED_BYTES = S.FAILED_BYTES,
+        FAILED_BYTE_RATE = S.FAILED_BYTE_RATE,
+        IS_COMPLETE = S.IS_COMPLETE,
+        COPY_QUERY_ID = COALESCE(S.COPY_QUERY_ID, T.COPY_QUERY_ID)
+WHEN NOT MATCHED THEN INSERT (
+    PIPELINE,
+    LANDING_DATE,
+    AIRFLOW_RUN_ID,
+    FILES_LISTED,
+    FILES_LOADED_THIS_RUN,
+    FILES_IN_TABLE,
+    FILES_OUT_OF_SIZE_BOUNDS,
+    ROWS_TOTAL,
+    ROWS_MALFORMED,
+    DUPLICATE_EVENTS,
+    LATE_EVENTS,
+    STATUS,
+    MESSAGES,
+    MISSING_FILES,
+    FAILED_FILES,
+    FAILED_FILE_RATE,
+    UNRESOLVED_FAILED_FILES,
+    OLDEST_UNRESOLVED_FAILURE_AT,
+    NOTIFY_LEVEL,
+    FAILED_BYTES,
+    FAILED_BYTE_RATE,
+    IS_COMPLETE,
+    COPY_QUERY_ID
+) VALUES (
+    S.PIPELINE,
+    S.LANDING_DATE,
+    S.AIRFLOW_RUN_ID,
+    S.FILES_LISTED,
+    S.FILES_LOADED_THIS_RUN,
+    S.FILES_IN_TABLE,
+    S.FILES_OUT_OF_SIZE_BOUNDS,
+    S.ROWS_TOTAL,
+    S.ROWS_MALFORMED,
+    S.DUPLICATE_EVENTS,
+    S.LATE_EVENTS,
+    S.STATUS,
+    S.MESSAGES,
+    S.MISSING_FILES,
+    S.FAILED_FILES,
+    S.FAILED_FILE_RATE,
+    S.UNRESOLVED_FAILED_FILES,
+    S.OLDEST_UNRESOLVED_FAILURE_AT,
+    S.NOTIFY_LEVEL,
+    S.FAILED_BYTES,
+    S.FAILED_BYTE_RATE,
+    S.IS_COMPLETE,
+    S.COPY_QUERY_ID
+);

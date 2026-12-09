@@ -210,7 +210,7 @@ role). Airflow needs **no AWS credentials**: it reaches S3 through Snowflake.
 
 **Read these first (≈ 10 minutes)**
 1. [`pipeline/sql/load/copy_into.sql`](pipeline/sql/load/copy_into.sql) — the incremental load itself
-2. [`pipeline/dags/events_copy_into.py`](pipeline/dags/events_copy_into.py) — the DAG: 5 tasks
+2. [`pipeline/dags/events_copy_into.py`](pipeline/dags/events_copy_into.py) — the DAG: 6 tasks
 3. [`pipeline/src/ingestion/checks.py`](pipeline/src/ingestion/checks.py) — what fails a run, what warns
 4. [`generator/src/event_generator/generator.py`](generator/src/event_generator/generator.py) — 2–16 KB files by construction
 5. [ADR 0021](docs/decisions/0021-copy-into-pipeline-design.md) and [ADR 0007](docs/decisions/0007-incremental-idempotent-loading.md) — design and edge cases
@@ -254,13 +254,14 @@ data platform; each piece is explained in one short ADR and can be skipped.
 generator ──▶ s3://<bucket>/events/dt=<landing day>/<random name>        (NDJSON, 2–16 KB, unpredictable names)
                          │  storage integration (read-only IAM role)
 Airflow: events_copy_into, daily at 01:00 UTC, one landing day per run
-  resolve_date → ensure_objects → list_landing_files → copy_into → check_and_audit
+  resolve_date → ensure_objects → list_landing_files → copy_into → check_and_audit → publish_complete_day
                          ▼
 GROVER_RAW.OPERATIONAL_EVENTS
   LIFECYCLE_EVENTS_COPY          raw line + parsed VARIANT + file lineage, append-only
   LIFECYCLE_EVENTS_LOAD_ERRORS   view: malformed lines
   LOAD_AUDIT                     one row per run
-                         ▼
+  UNRESOLVED_LOAD_FAILURES       view: files still not loaded, with error and age
+                         ▼  asset event, complete days only
 (out of scope) dbt: dedup on event_id, typing, business rules
 ```
 
@@ -268,28 +269,99 @@ GROVER_RAW.OPERATIONAL_EVENTS
 
 | Case | Handling |
 |---|---|
-| Day with no files | `LIST` is empty → run **skipped**, not failed |
+| Day with no files | audit row `NO_DATA`, run **skipped** (not failed), downstream not triggered |
+| Files arriving after their day was processed | the next runs' lookback (`INGESTION_LOOKBACK_DAYS`, 2) finds them and reprocesses that day |
 | Rerun / retry / backfill | COPY skips already-loaded files; `catchup=True`; `landing_date` param for manual reloads |
 | Malformed JSON lines | stored raw with `PAYLOAD = NULL`, listed in `LIFECYCLE_EVENTS_LOAD_ERRORS`; run **fails** above 5 % |
+| Corrupted / unreadable file (e.g. invalid UTF-8) | `ON_ERROR = SKIP_FILE`: skipped **whole** (never partially loaded), other files still load; file and Snowflake's error in `LOAD_AUDIT.MISSING_FILES`; up to 1 % of files `WARNING`, above `FAILED`; retried on rerun |
 | Duplicate deliveries (same `event_id`) | kept in raw (that's what the source sent), counted; deduplicated in dbt |
 | Late events (event date < landing date) | loaded normally, counted |
-| File listed in S3 but missing in the table | run **fails** |
+| File listed in S3 but missing in the table | recorded; `WARNING` up to 1 % of the day's files, `FAILED` above; downstream not triggered until complete |
 | Files outside 2–16 KB | **warning** |
 | Schema drift | `VARIANT` — new or changed fields never break the load |
+
+## Failures and recovery
+
+Policy: **file-level atomicity** (a file loads completely or not at all), **batch-level reconciliation** (every
+file listed in S3 must be in the raw table; every failure is recorded) and **completeness-gated downstream**:
+`publish_complete_day` emits the Airflow asset `grover_raw.operational_events.lifecycle_events_copy` only when
+every file of the day is loaded, so a dbt DAG scheduled on it never sees a partial day. Loaded files are always
+kept. A small share of failed files is tolerated (the run stays green and notifies); above it the run fails.
+
+**A green Airflow run does not mean the day is 100 % complete.** Use one of these instead:
+- the asset event (only complete days; its `extra` says `PASSED` or `WARNING` plus file and row counts),
+- `LOAD_AUDIT.IS_COMPLETE` of the day's latest row (for SQL consumers such as dbt),
+- `UNRESOLVED_LOAD_FAILURES` for what is still missing.
+
+| Failed files of the day | Audit status | Airflow run | Notification |
+|---|---|---|---|
+| none | `PASSED` | success | none |
+| up to `INGESTION_MAX_FAILED_FILE_RATE` (1 %) | `WARNING` | success, downstream not triggered | Slack warning |
+| more than 1 % | `FAILED` | failed | alert |
+| all of them | `FAILED` | failed | critical alert ("likely systemic") |
+| a partially loaded file (impossible with `SKIP_FILE`; guard) | `FAILED` | failed | critical alert |
+| no files at all | `NO_DATA` | success, downstream not triggered | none |
+
+The 1 % is an illustrative starting point, not a standard: set it from the data completeness SLA. With tens of
+files a day, one failed file is already above 1 %. Notifications go to the task log and, if
+`ALERT_SLACK_WEBHOOK_URL` is set in `.env`, to Slack: **one message per run**, never one per file or per retry.
+
+| Error | What the pipeline does | Where to see it | Manual effort |
+|---|---|---|---|
+| Connection timeout, network, warehouse briefly unavailable | retries the task (2×, 2 min apart); alert only if all retries fail | Airflow task log | none |
+| Malformed JSON lines below 5 % | loads them as raw text, `WARNING`, no notification | `LIFECYCLE_EVENTS_LOAD_ERRORS` | none |
+| Corrupted file | skips that file whole, loads the rest, policy above | `LOAD_AUDIT.MISSING_FILES`, `UNRESOLVED_LOAD_FAILURES` | low: ask the source to regenerate, reprocess |
+| Permission denied, missing object, S3 access denied | fails at once, no retries, alert with a hint what to check | Airflow task log, alert, `LOAD_AUDIT` (`FAILED`, "infrastructure error") | medium: fix grants / integration |
+| SQL compilation error, unsupported feature (e.g. a bad DDL change) | fails at once, no retries, alert with a hint | Airflow task log, alert | medium: fix the SQL |
+| Late file (arrived after the day's run) | found by the lookback, day reprocessed automatically | `late__<day>__…` run, new audit row | none |
+| Malformed lines above 5 % | loads them, `FAILED`, alert | `LOAD_AUDIT.MESSAGES`, `LIFECYCLE_EVENTS_LOAD_ERRORS` | medium: investigate upstream changes |
+
+`LOAD_AUDIT` has **one row per run** (a `MERGE` keyed by pipeline, day and run id, so task retries update it).
+It tracks the failed files (`FAILED_FILES`, `FAILED_FILE_RATE`, `FAILED_BYTES`, `FAILED_BYTE_RATE`,
+`MISSING_FILES` with each file's error), completeness (`IS_COMPLETE`), the COPY's Snowflake query id
+(`COPY_QUERY_ID`, for `COPY_HISTORY`) and what is still open from earlier days (`UNRESOLVED_FAILED_FILES`,
+`OLDEST_UNRESOLVED_FAILURE_AT`); notifications repeat the open backlog, so an old unfixed failure is not
+forgotten. Infrastructure failures (after the last retry) also leave a `FAILED` row, when Snowflake is reachable.
+
+**Late files.** Each run also looks at the previous `INGESTION_LOOKBACK_DAYS` (default 2; 0 = off) days that were
+already checked. A file that is neither loaded nor a known failure arrived late: that day is reprocessed by a
+`late__<day>__<time>` run of the same DAG (the normal path: COPY loads only the new files, then checks, audit,
+asset). Known failures are not retried daily; they stay in `UNRESOLVED_LOAD_FAILURES` until fixed.
+
+**Reprocess a day** after the cause is fixed (e.g. the corrected file is in S3 under the same name):
+```bash
+task dag:reprocess -- 2026-12-05
+```
+COPY skips the files already loaded and retries the rest, so only the missing files are loaded; the new
+`LOAD_AUDIT` row shows `PASSED` and the downstream asset fires. Files still waiting for a fix, oldest first:
+```sql
+SELECT LANDING_DATE, FILE_NAME, LOAD_ERROR, FIRST_FAILED_AT
+FROM GROVER_RAW.OPERATIONAL_EVENTS.UNRESOLVED_LOAD_FAILURES
+ORDER BY FIRST_FAILED_AT;
+```
+`task test:integration` proves the corrupted-file path against your real S3 + Snowflake: one corrupt file among
+good ones is skipped whole, the good ones load (a malformed JSON line in them is kept as raw text), and after
+re-delivery a rerun loads only the fixed file. It also runs the audit `MERGE` twice (one row) and the lookback and
+unresolved-failures queries in Snowflake.
+
+A failed file that is **deleted** from S3 instead of fixed is no longer listed, so it drops out of the backlog at
+the next check of that day.
 
 ## Known limitations & next steps
 
 - **Snowpipe path not implemented.** Designed in ADR 0004/0005: S3 event notifications → Snowpipe into a separate
   raw table, Airflow only checks `COPY_HISTORY`. It needs the S3 → SQS notification in `infra/terraform/s3_integration`.
-- **Files added to an already-processed day** are only loaded by rerunning that day. Next step: a lookback that
-  re-runs COPY for the previous N days (cheap — already-loaded files are skipped).
+- **Late files older than the lookback** (default 2 days) need `task dag:reprocess -- <day>`.
 - **A file rewritten under the same name with new content** is loaded again (new checksum), so its lines appear
   twice in raw. The dbt dedup on `event_id` covers it; the audit could flag it explicitly.
 - **Duplicates are counted within a landing day only**, not across days (dbt handles both).
-- **No alerting yet:** failures and empty days are visible in Airflow and `LOAD_AUDIT`, but nothing pages anyone.
-  Next step: `on_failure_callback` to Slack, and an alert when an expected day stays empty.
-- **No automated integration tests:** the real-cloud run is manual (`task dag:test`). Next step: run the DAG in CI
-  against a per-PR zero-copy clone of `GROVER_RAW` ([ADR 0018](docs/decisions/0018-dev-databases-zero-copy-clones.md)).
+- **Alerting is one message per run, not yet a paging workflow.** Production next steps: deduplicate repeated
+  warnings for the same unresolved files, escalate failures still unresolved after 24 h (the age is already in
+  `OLDEST_UNRESOLVED_FAILURE_AT`), send a recovery message when a failed day becomes complete, and alert when an
+  expected day stays `NO_DATA`.
+- **Integration tests run locally only** (`task test:integration`, needs your cloud setup). Next step: run them
+  and the DAG in CI against a per-PR zero-copy clone of `GROVER_RAW`
+  ([ADR 0018](docs/decisions/0018-dev-databases-zero-copy-clones.md)).
 - **The file list travels through XCom** — fine for hundreds of files a day; at much larger volumes the check
   would read `COPY_HISTORY` instead.
 - **Many tiny files** cost per-file overhead (especially with Snowpipe); at scale, compact them upstream.
@@ -340,6 +412,7 @@ Why Python 3.12 + Airflow 3.3.1 and not newer: it is the newest runtime **Amazon
 | [0019](docs/decisions/0019-snowflake-automation-auth.md) | key-pair service users for Terraform and Airflow | non-interactive, MFA-safe |
 | [0020](docs/decisions/0020-aws-landing-and-snowflake-link.md) | hardened bucket, read-only IAM role + storage integration | least privilege, no AWS keys in Airflow |
 | [0021](docs/decisions/0021-copy-into-pipeline-design.md) | raw lines + `TRY_PARSE_JSON`, one landing day per run, audited checks | nothing dropped, idempotent reruns, observable |
+| [0022](docs/decisions/0022-failure-policy-and-late-files.md) | `SKIP_FILE`, failed-file threshold, `NO_DATA`, lookback via self-trigger, `MERGE` audit | correct, recoverable, no partial days downstream |
 
 ## Environments & release flow
 
