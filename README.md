@@ -309,20 +309,36 @@ context I'd expect in a real data platform; each piece is explained in one short
 
 ## How the pipeline works
 
-```
-generator ──▶ s3://<bucket>/events/dt=<landing day>/<random name>        (NDJSON, 2–16 KB, unpredictable names)
-                         │  storage integration (read-only IAM role)
-Airflow: events_copy_into, daily at 01:00 UTC, one landing day per run
-  resolve_date → ensure_objects → list_landing_files → copy_into → check_and_audit → publish_complete_day
-                              └──▶ find_late_days → reprocess_late_days (late__<day> runs of this DAG)
-                         ▼
-GROVER_RAW.OPERATIONAL_EVENTS
-  LIFECYCLE_EVENTS_COPY          raw line + parsed VARIANT + file lineage, append-only
-  LIFECYCLE_EVENTS_LOAD_ERRORS   view: malformed lines
-  LOAD_AUDIT                     one row per run
-  UNRESOLVED_LOAD_FAILURES       view: files still not loaded, with error and age
-                         ▼  asset event, complete days only
-(out of scope) dbt: dedup on event_id, typing, business rules
+```mermaid
+flowchart LR
+    gen["Event generator<br/>public Docker image"] -->|"NDJSON, 2–16 KB"| s3[("S3 landing bucket<br/>events/dt=YYYY-MM-DD/")]
+
+    subgraph airflow["Airflow · events_copy_into"]
+        direction TB
+        t1["resolve_date<br/>one landing day, daily 01:00 UTC"] --> t2["ensure_objects<br/>idempotent DDL"]
+        t2 --> t3["list_landing_files<br/>empty day → NO_DATA"]
+        t3 --> t4["copy_into<br/>ON_ERROR = SKIP_FILE"]
+        t4 --> t5["check_and_audit<br/>reconcile S3 vs table"]
+        t5 --> t6["publish_complete_day<br/>asset event if complete"]
+        t2 --> l1["find_late_days<br/>lookback"]
+        l1 -.-> l2["reprocess_late_days<br/>late__&lt;day&gt; runs"]
+    end
+
+    subgraph sf["Snowflake · GROVER_RAW.OPERATIONAL_EVENTS"]
+        direction TB
+        integ["Storage integration + EVENTS_STAGE"]
+        raw[("LIFECYCLE_EVENTS_COPY<br/>raw line + VARIANT + lineage")]
+        err["LIFECYCLE_EVENTS_LOAD_ERRORS<br/>view: malformed lines"]
+        audit[("LOAD_AUDIT<br/>one row per run")]
+        unres["UNRESOLVED_LOAD_FAILURES<br/>view: files still missing"]
+        integ --> raw --> err
+        raw ~~~ audit
+        audit --> unres
+    end
+
+    s3 -->|"read-only IAM role"| sf
+    airflow -->|"LIST · COPY INTO · MERGE audit"| sf
+    sf -.->|"complete days only (asset event)"| dbt["dbt (out of scope)<br/>dedup, typing, business rules"]
 ```
 
 **Edge cases**
