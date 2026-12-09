@@ -20,6 +20,11 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-local-dev-only-jwt-secret}
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # Laptop-sized limits (defaults 32 / 16): one DAG of a few short tasks needs no more (ADR 0009).
+    AIRFLOW__CORE__PARALLELISM: "4"
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "4"
+    AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "2"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: utc
     PYTHONPATH: /opt/airflow/pipeline/src
     # ---- pipeline settings (ingestion.config.Settings) ----
     INGESTION_STAGE_URL: s3://${S3_BUCKET:?set S3_BUCKET in .env}/${S3_PREFIX:-events}/

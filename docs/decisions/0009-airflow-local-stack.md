@@ -10,6 +10,13 @@
 - `LocalExecutor` + Postgres metadata DB (no Celery/Redis) — smallest stack that is still multi-process.
 - The Snowflake connection is assembled in `docker-compose.yaml` from `AIRFLOW_SF_*` values in `.env` and injected as
   `AIRFLOW_CONN_SNOWFLAKE_DEFAULT` — zero UI clicking. Airflow needs no AWS credentials (0020).
+- Laptop-sized limits in `docker-compose.yaml`: `parallelism = 4`, `max_active_tasks_per_dag = 4` (defaults 32 / 16),
+  `parsing_processes = 2`, `default_timezone = utc`. One DAG of a few short tasks needs no more, and Docker's memory
+  stays low.
+- In the DAG itself (so they hold on MWAA too): `max_active_runs = 1` (landing days processed in order; a day's
+  lookback never races the previous day's run; triggered `late__`/`reprocess__` runs queue) and a 10-minute
+  `execution_timeout` per task (tasks take seconds; a hung one fails and is retried), with Snowflake's
+  `STATEMENT_TIMEOUT_IN_SECONDS = 540` so a query is cancelled before Airflow kills its task.
 
 ## Why
 "Zero friction" for reviewers: `cp .env.example .env && docker compose up`.

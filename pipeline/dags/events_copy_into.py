@@ -53,6 +53,10 @@ from ingestion.sql import ddl_statements, render
 log = logging.getLogger(__name__)
 
 PIPELINE = "events_copy_into"
+# Every task finishes in seconds (hundreds of 2-16 KiB files a day): a hung one is failed, retried.
+TASK_TIMEOUT = pendulum.duration(minutes=10)
+STATEMENT_TIMEOUT_SECONDS = 9 * 60
+
 # Emitted only for a complete day (every listed file loaded, checks not failed): downstream DAGs
 # (e.g. dbt) scheduled on this asset never see a partial day. The event's extra carries the status.
 RAW_EVENTS_COMPLETE = Asset("grover_raw.operational_events.lifecycle_events_copy")
@@ -69,7 +73,12 @@ def _hook(landing_date: str) -> SnowflakeHook:
     # QUERY_TAG makes every statement of a run findable in Snowflake's QUERY_HISTORY.
     return SnowflakeHook(
         snowflake_conn_id=settings.snowflake_conn_id,
-        session_parameters={"QUERY_TAG": f"airflow:{PIPELINE}:{landing_date}"},
+        session_parameters={
+            "QUERY_TAG": f"airflow:{PIPELINE}:{landing_date}",
+            # Snowflake cancels a statement before Airflow's task timeout kills the task, so no
+            # query keeps running (and billing) after the task is gone.
+            "STATEMENT_TIMEOUT_IN_SECONDS": STATEMENT_TIMEOUT_SECONDS,
+        },
     )
 
 
@@ -130,10 +139,13 @@ def snowflake_step(step: str) -> Iterator[None]:
     schedule=CronDataIntervalTimetable("0 1 * * *", timezone="UTC"),
     start_date=START_DATE,
     catchup=True,
-    max_active_runs=3,
+    # One landing day at a time: catch-up runs in order, and a day's lookback never races the run
+    # of the previous day; triggered late__/reprocess__ runs simply queue.
+    max_active_runs=1,
     default_args={
         "retries": 2,
         "retry_delay": pendulum.duration(minutes=2),
+        "execution_timeout": TASK_TIMEOUT,
         "on_failure_callback": _on_task_failure,
     },
     params={

@@ -48,9 +48,10 @@ def test_late_days_are_reprocessed_by_this_dag(dagbag: DagBag) -> None:
 def test_scheduling_is_incremental_and_safe(dagbag: DagBag) -> None:
     dag = dagbag.dags["events_copy_into"]
     assert dag.catchup is True
-    assert dag.max_active_runs == 3
+    assert dag.max_active_runs == 1
     assert "landing_date" in dag.params
     assert all(t.retries == 2 for t in dag.tasks)
+    assert all(t.execution_timeout.total_seconds() == 600 for t in dag.tasks)
 
 
 def test_downstream_is_gated_on_a_complete_day(dagbag: DagBag) -> None:
