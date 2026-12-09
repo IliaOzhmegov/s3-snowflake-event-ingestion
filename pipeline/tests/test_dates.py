@@ -30,3 +30,17 @@ def test_manual_run_without_interval_defaults_to_yesterday() -> None:
 def test_invalid_param_is_rejected() -> None:
     with pytest.raises(ValueError, match="Invalid isoformat"):
         resolve_landing_date("06.12.2026", None)
+
+
+def test_default_start_is_three_days_ago_at_utc_midnight() -> None:
+    from ingestion.dates import default_start_date
+
+    now = dt.datetime(2026, 12, 9, 15, 30, tzinfo=dt.UTC)
+    assert default_start_date(None, now) == dt.datetime(2026, 12, 6, tzinfo=dt.UTC)
+    assert default_start_date("  ", now) == dt.datetime(2026, 12, 6, tzinfo=dt.UTC)
+
+
+def test_configured_start_date_wins() -> None:
+    from ingestion.dates import default_start_date
+
+    assert default_start_date("2026-12-01") == dt.datetime(2026, 12, 1, tzinfo=dt.UTC)

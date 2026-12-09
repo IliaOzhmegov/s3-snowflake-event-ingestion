@@ -21,3 +21,16 @@ def resolve_landing_date(
         return data_interval_start.astimezone(dt.UTC).date().isoformat()
     now = now or dt.datetime.now(dt.UTC)
     return (now.date() - dt.timedelta(days=1)).isoformat()
+
+
+def default_start_date(configured: str | None, now: dt.datetime | None = None) -> dt.datetime:
+    """Catch-up start: INGESTION_START_DATE if set, else 3 days ago (UTC midnight).
+
+    3 days matches what the generator writes by default, so a fresh setup loads exactly those days
+    instead of one empty run per day since a fixed date. It moves once a day (not per parse), and
+    days already run are kept.
+    """
+    if configured and configured.strip():
+        return dt.datetime.fromisoformat(configured.strip()).replace(tzinfo=dt.UTC)
+    today = (now or dt.datetime.now(dt.UTC)).date()
+    return dt.datetime.combine(today - dt.timedelta(days=3), dt.time(), tzinfo=dt.UTC)

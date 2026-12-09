@@ -3,6 +3,24 @@
 Re-architecture of a legacy *full-scan + overwrite* ingestion into an **incremental, idempotent, audited** load of
 small operational event files from AWS S3 into Snowflake, orchestrated by Apache Airflow.
 
+## TL;DR for reviewers
+
+- **Generator:** public image [`iliaozhmegovtech/grover-event-generator`](https://hub.docker.com/r/iliaozhmegovtech/grover-event-generator)
+  writes 20–60 NDJSON files (2–16 KB, random names) per day for the last 3 days to `s3://<bucket>/events/dt=YYYY-MM-DD/`,
+  with malformed lines, duplicates and late events on purpose.
+- **Incremental, not full-scan:** each Airflow run reads one `dt=` folder; `COPY INTO` appends and Snowflake's load
+  metadata skips files already loaded, so reruns and backfills are no-ops. Nothing is ever overwritten.
+- **Nothing lost, nothing partial:** every line is stored raw (`TRY_PARSE_JSON`, malformed JSON kept); a file loads
+  completely or not at all (`ON_ERROR = SKIP_FILE`); late files are picked up by a lookback.
+- **Every day explained:** each run reconciles S3 against the table and writes one `LOAD_AUDIT` row
+  (`PASSED` / `WARNING` / `FAILED` / `NO_DATA`); a configurable failed-file threshold decides pass/fail; only
+  complete days are published to downstream (dbt).
+- **Start reading at:** [`copy_into.sql`](pipeline/sql/load/copy_into.sql),
+  [`events_copy_into.py`](pipeline/dags/events_copy_into.py), [`checks.py`](pipeline/src/ingestion/checks.py),
+  then [Failures and recovery](#failures-and-recovery) and [ADR 0022](docs/decisions/0022-failure-policy-and-late-files.md).
+- **Run it:** 10 steps below (Task, Docker, AWS SSO, Snowflake, Terraform); tear down with
+  [Clean up](#clean-up).
+
 ## Before you start
 
 > **Tested on macOS** (Apple Silicon, OrbStack as the Docker runtime). Linux should work, as every step uses standard tools
@@ -132,9 +150,9 @@ docker run --rm --env-file .env -v ~/.aws:/home/app/.aws:ro iliaozhmegovtech/gro
 task up
 ```
 Open http://localhost:8080 (login `airflow` / `airflow`) and **unpause `events_copy_into`**. Catch-up creates one
-run per landing day since `INGESTION_START_DATE` (default `2026-12-01`): days without files are **skipped**, days
-with files are **loaded and checked**. Tip: set `INGESTION_START_DATE` in `.env` to the first day the generator
-wrote (3 days ago) to avoid a long tail of empty catch-up runs. To load one day directly:
+run per landing day, by default for the last 3 days (UTC), exactly the days the generator wrote; runs go one at a
+time. Days with files are **loaded and checked**; a day without files is recorded as `NO_DATA` and skipped. To
+backfill further, set `INGESTION_START_DATE=YYYY-MM-DD` in `.env`. To load one day directly:
 `task dag:test -- <YYYY-MM-DD of the next day>`, e.g. `task dag:test -- 2026-12-06` loads landing day `dt=2026-12-05`.
 
 ### 10. Verify

@@ -20,7 +20,9 @@ stores `RAW_LINE` and `PAYLOAD = TRY_PARSE_JSON(RAW_LINE)`.
 
 ### 2. A run processes one landing day; the day comes from the data interval
 Schedule `CronDataIntervalTimetable("0 1 * * *", UTC)`: the run starting at D+1 01:00 has data interval
-`[D 01:00, D+1 01:00)` and processes `dt=D`, a complete landing day. `catchup=True` backfills missed days.
+`[D 01:00, D+1 01:00)` and processes `dt=D`, a complete landing day. `catchup=True` backfills missed days; the catch-up
+start defaults to 3 days ago (the generator's days) unless `INGESTION_START_DATE` is set, so a fresh setup does not
+replay weeks of empty days.
 A `landing_date` param overrides it for manual reruns; Airflow 3 manual runs without a data interval default to
 yesterday (UTC).
 

@@ -45,7 +45,7 @@ from ingestion.checks import (
     summarize_copy,
 )
 from ingestion.config import Settings
-from ingestion.dates import resolve_landing_date
+from ingestion.dates import default_start_date, resolve_landing_date
 from ingestion.errors import DETERMINISTIC_HINT, PERMISSION_HINT, ErrorKind, classify
 from ingestion.snowflake import query_dicts, query_dicts_with_id
 from ingestion.sql import ddl_statements, render
@@ -116,7 +116,7 @@ def _on_task_failure(context: dict) -> None:
         log.exception("could not record the failure in LOAD_AUDIT")
 
 
-START_DATE = pendulum.parse(os.environ.get("INGESTION_START_DATE", "2026-12-01"), tz="UTC")
+START_DATE = pendulum.instance(default_start_date(os.environ.get("INGESTION_START_DATE")))
 
 
 @contextmanager
