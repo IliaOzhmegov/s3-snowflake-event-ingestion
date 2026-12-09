@@ -55,7 +55,9 @@ the check/audit logic per day) and Snowpipe for late files (its own ADR 0004 pat
 
 ### 5. Audit: one row per run, also for empty days and infrastructure failures
 The audit write is a `MERGE` keyed by (pipeline, landing day, Airflow run id): a retried task updates its row.
-Empty days write `NO_DATA`. A task that fails after its last retry triggers an alert and, best effort, a `FAILED`
+Empty days write `NO_DATA`, without a notification: whether an empty day is an incident depends on the source
+(operational events: almost certainly; a bank feed on a weekend: expected). Production needs a per-source delivery
+calendar to decide that; until then catch-up over empty days would only produce noise. A task that fails after its last retry triggers an alert and, best effort, a `FAILED`
 row ("infrastructure error"), so `LOAD_AUDIT` explains every day it has seen. The COPY's query id is stored for
 `COPY_HISTORY`; `QUERY_TAG` covers the other statements.
 

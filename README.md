@@ -149,7 +149,7 @@ Open http://localhost:8080 (login `airflow` / `airflow`) and **unpause `events_c
 run per landing day, by default for the last 3 days (UTC), exactly the days the generator wrote; runs go one at a
 time. Days with files are **loaded and checked**; a day without files is recorded as `NO_DATA` and skipped. To
 backfill further, set `INGESTION_START_DATE=YYYY-MM-DD` in `.env`. To (re)load one landing day directly:
-`task dag:reprocess -- YYYY-MM-DD`.
+`task dag:reprocess -- YYYY-MM-DD` (the landing day itself, e.g. `task dag:reprocess -- 2026-12-10`).
 
 ### 10. Verify
 In a Snowsight worksheet:
@@ -168,12 +168,13 @@ FROM GROVER_RAW.OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_COPY GROUP BY 1, 2 ORDER BY 
 -- Malformed lines with their source file and line number
 SELECT * FROM GROVER_RAW.OPERATIONAL_EVENTS.LIFECYCLE_EVENTS_LOAD_ERRORS LIMIT 20;
 ```
-**Idempotency check:** rerun any day with `task dag:reprocess -- YYYY-MM-DD`. That is a new run, so it adds a new
-audit row: it shows `FILES_LOADED_THIS_RUN = 0` and the table's row count does not change. (Clearing tasks of an
+**Idempotency check:** rerun any loaded day, e.g. `task dag:reprocess -- 2026-12-10`. That is a new run, so it
+adds a new audit row: it shows `FILES_LOADED_THIS_RUN = 0` and the table's row count does not change. (Clearing tasks of an
 existing run in the UI reruns the *same* run: its audit row is updated, not duplicated.)
 
 ### 11. Extended verification (optional)
 Checks from cheapest to most end-to-end. `D` is today (UTC); the generator wrote `D-3`, `D-2` and `D-1`.
+Example: on `D = 2026-12-10` the generator wrote 2026-12-07, 2026-12-08 and 2026-12-09.
 
 | Check | Runs where | Needs |
 |---|---|---|
@@ -202,7 +203,7 @@ Checks from cheapest to most end-to-end. `D` is today (UTC); the generator wrote
 4. **Rerun is a no-op** (terminal, then the query above): the new row for that day shows
    `FILES_LOADED_THIS_RUN = 0`.
    ```bash
-   task dag:reprocess -- <D-2>
+   task dag:reprocess -- <D-2>          # e.g. task dag:reprocess -- 2026-12-08
    ```
 5. **Late file and empty day in one go** (terminal): add one file to `D-1`, then process today, which has no
    files. Today gets a `NO_DATA` row; its lookback finds the new file and triggers a `late__<D-1>__…` run, whose
@@ -210,6 +211,9 @@ Checks from cheapest to most end-to-end. `D` is today (UTC); the generator wrote
    ```bash
    task gen:run -- --days 1 --end-date <D-1> --files-per-day-min 1 --files-per-day-max 1
    task dag:reprocess -- <D>
+   # e.g. on D = 2026-12-10:
+   #   task gen:run -- --days 1 --end-date 2026-12-09 --files-per-day-min 1 --files-per-day-max 1
+   #   task dag:reprocess -- 2026-12-10
    ```
 6. **Nothing left open** (Snowsight): expect 0 rows.
    ```sql
@@ -379,7 +383,14 @@ is up to the downstream implementation, outside this pipeline. Loaded files are 
 | more than 1 % | `FAILED` | failed | alert |
 | all of them | `FAILED` | failed | critical alert ("likely systemic") |
 | a partially loaded file (impossible with `SKIP_FILE`; guard) | `FAILED` | failed | critical alert |
-| no files at all | `NO_DATA` | success, downstream not triggered | none |
+| no files at all | `NO_DATA` | success, downstream not triggered | none (see the note below) |
+
+**Is an empty day a problem? It depends on the source.** For these operational events, a day without a single
+file almost certainly means the producer or the delivery is broken, so in production `NO_DATA` on the newest day
+should notify. For other feeds an empty day is normal: a bank sends no statements on weekends and holidays, a
+monthly export is empty most days. The right rule is a per-source delivery calendar (e.g. "daily", "Mon–Fri",
+"1st of the month") deciding when `NO_DATA` is expected and when it is an incident. Here `NO_DATA` is recorded but
+not notified, because catch-up and backfills over the demo's empty days would otherwise produce a warning per day.
 
 The 1 % is an illustrative starting point, not a standard: set it from the data completeness SLA. With tens of
 files a day, one failed file is already above 1 %. Notifications go to the task log and, if
@@ -409,7 +420,7 @@ asset). Known failures are not retried daily; they stay in `UNRESOLVED_LOAD_FAIL
 
 **Reprocess a day** after the cause is fixed (e.g. the corrected file is in S3 under the same name):
 ```bash
-task dag:reprocess -- <YYYY-MM-DD>
+task dag:reprocess -- 2026-12-10        # the landing day to reprocess
 ```
 COPY skips the files already loaded and retries the rest, so only the missing files are loaded; the new
 `LOAD_AUDIT` row shows `PASSED` and the downstream asset fires. Files still waiting for a fix, oldest first:
@@ -437,7 +448,7 @@ the next check of that day.
 - **Alerting is one message per run, not yet a paging workflow.** Production next steps: deduplicate repeated
   warnings for the same unresolved files, escalate failures still unresolved after 24 h (the age is already in
   `OLDEST_UNRESOLVED_FAILURE_AT`), send a recovery message when a failed day becomes complete, and alert when an
-  expected day stays `NO_DATA`.
+  expected day stays `NO_DATA` (per-source delivery calendar, see *Failures and recovery*).
 - **Integration tests run locally only** (`task test:integration`, needs your cloud setup). Next step: run them
   and the DAG in CI against a per-PR zero-copy clone of `GROVER_RAW`
   ([ADR 0018](docs/decisions/0018-dev-databases-zero-copy-clones.md)).
