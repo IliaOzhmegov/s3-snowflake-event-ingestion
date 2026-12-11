@@ -462,8 +462,9 @@ The brief delivers all lifecycle events (orders, payments, shipments, returns, b
 and this solution implements exactly that: `GROVER_RAW.OPERATIONAL_EVENTS`. **In reality these events come from
 separate systems** — the order service, a payment provider, carriers, the warehouse, the ERP — each with its own
 format, delivery mechanism, SLA and owner, and each would land in **its own raw schema** (`ORDER_SERVICE`,
-`STRIPE`, `DHL`, `WMS`, `SAP`, …), integrated later in dbt. The pipeline is built so that each such S3 feed is one
-more config entry. Details: [ADR 0017](docs/decisions/0017-real-world-source-topology.md).
+`STRIPE`, `DHL`, `WMS`, `SAP`, …), integrated later in dbt. The pipeline is designed so that each such S3 feed can
+become one more config entry (a DAG factory: one generated DAG per feed, the same tested code); today it serves
+this one feed. Details: [ADR 0017](docs/decisions/0017-real-world-source-topology.md).
 
 **Infrastructure is created, not handed over.** The brief asks for an Airflow stack that starts "with zero
 friction"; I applied that to the whole setup. Your sandbox may already have an S3 bucket, a Snowflake database and
