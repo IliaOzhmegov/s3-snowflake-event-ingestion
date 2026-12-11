@@ -21,8 +21,9 @@ docker run --rm \
 docker run --rm -v ~/.aws:/home/app/.aws:ro -e AWS_PROFILE=my-profile \
   -e S3_BUCKET=my-bucket iliaozhmegovtech/grover-event-generator:latest
 
-# ...or everything from the repo's .env
-docker run --rm --env-file .env iliaozhmegovtech/grover-event-generator:latest
+# ...or everything from the repo's .env (keep the ~/.aws mount when .env uses an SSO profile)
+docker run --rm --env-file .env -v ~/.aws:/home/app/.aws:ro \
+  iliaozhmegovtech/grover-event-generator:latest
 ```
 
 Needs only `s3:PutObject` on the prefix and `s3:ListBucket` (for the startup bucket check).
